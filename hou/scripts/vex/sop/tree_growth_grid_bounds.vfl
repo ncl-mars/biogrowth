@@ -1,0 +1,24 @@
+// RUN OVER DETAIL
+
+float cell_size = chf("cell_size");
+
+float scale_padding = 3.0;
+vector bbox_min = getbbox_min(0) - cell_size * scale_padding;
+vector bbox_max = getbbox_max(0) + cell_size * scale_padding;
+vector range = bbox_max - bbox_min;
+vector res = set(ceil(range.x / cell_size), ceil(range.y / cell_size), ceil(range.z / cell_size));
+
+v@grid_min = bbox_min;
+v@grid_res = res;
+f@cell_size = cell_size;
+i@total_cells = int(res.x * res.y * res.z);
+
+// init transient grid arrays
+int zeros[]; resize(zeros, i@total_cells);
+
+i[]@cell_count  = zeros;
+i[]@cell_start  = zeros;
+i[]@cell_offset = zeros;
+
+int sorted[]; resize(sorted, npoints(0));
+i[]@sorted_idx = sorted;

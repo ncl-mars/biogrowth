@@ -1,0 +1,48 @@
+# IDE / tools
+.vscode/
+.claude/
+
+# Houdini
+hou/backup/
+hou/geo/
+hou/*.hiplc.bak
+hou/*.hip.bak
+
+# Heavy output folders
+geo/
+assets/
+exports/
+
+# DCC apps
+blend/
+nuke/
+comfy/
+
+# Temp
+.tmp/
+
+# Large binary / cache formats
+*.bgeo
+*.bgeo.sc
+*.geo
+*.vdb
+*.abc
+*.fbx
+*.obj
+*.usd
+*.usdc
+*.usda
+*.usdz
+*.exr
+*.hdr
+*.tif
+*.tiff
+*.png
+*.jpg
+*.jpeg
+*.mp4
+*.mov
+
+# OS
+Thumbs.db
+.DS_Store
