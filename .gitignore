@@ -1,6 +1,6 @@
 # IDE / tools
 .vscode/
-.claude/
+# .claude/
 
 # Houdini
 hou/backup/
