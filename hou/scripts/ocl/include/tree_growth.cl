@@ -5,10 +5,15 @@
 // Safe normalize
 // ---------------------------------------------------------------------------
 
+// inline float3 tg_safe_normalize(float3 v) {
+//     float len = length(v);
+//     return (len > 1e-6f) ? v / len : (float3)(0.0f, 0.0f, 0.0f);
+// }
+
 inline float3 tg_safe_normalize(float3 v) {
-    float len = length(v);
-    return (len > 1e-6f) ? v / len : (float3)(0.0f, 0.0f, 0.0f);
+    return v * rsqrt(dot(v, v) + 1e-12f);
 }
+
 
 // ---------------------------------------------------------------------------
 // Uniform grid helpers
@@ -37,7 +42,7 @@ inline int tg_cell_valid(int3 coord, int3 grid_res) {
 // Scale: TG_DIR_SCALE. Decode with tg_decode_dir().
 // ---------------------------------------------------------------------------
 
-#define TG_DIR_SCALE 100000.0f
+#define TG_DIR_SCALE 1000000.0f
 
 inline void tg_atomic_add_dir(global int* gx, global int* gy, global int* gz,
                                int idx, float3 dir) {
