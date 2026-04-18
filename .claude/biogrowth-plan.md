@@ -37,80 +37,7 @@ Branch: `feature/physics` (already checked out, branched from `feature/vdb-const
 
 ## Integrator Survey
 
-(This section will be spun out into `.claude/physics.md` at Stage 2 for reference.)
-
-We need a numerical integration scheme to advance each tree node's `(P, v)` under accumulated acceleration `a`. Axes we care about: **stability** (no blow-up at our `dt ≈ 0.04s`), **cost per step** (force evaluations = attract passes, which are our pipeline's dominant cost), **energy behaviour** (symplectic integrators stay bounded; non-symplectic drift), **ease of adding damping and velocity clamping**.
-
-### Candidates
-
-**1. Forward (Explicit) Euler**
-```
-v' = v + a*dt
-P' = P + v*dt       // uses OLD velocity
-```
-- Cost: 1 force eval.
-- Stability: poor. Unstable for any oscillatory force (springs, attract pull near targets). Energy grows frame-over-frame. "Explicit Euler gains energy over time" — Gaffer.
-- **Rejected.**
-
-**2. Semi-implicit (Symplectic) Euler**  ← **PROPOSED**
-```
-v' = v + a*dt
-P' = P + v'*dt      // uses NEW velocity
-```
-- Cost: 1 force eval. Same as explicit Euler.
-- Stability: dramatically better than explicit Euler despite identical order (O(1) local). **Symplectic** — energy stays bounded on average, no secular drift.
-- Damping/clamp: trivially composable around the velocity update.
-- Gaffer's recommendation; Box2D, Unity rigidbody, Bullet all use variants of this. Forum evidence: handles stiff springs *better* than Verlet in practice.
-
-**3. Velocity Verlet**
-```
-P' = P + v*dt + 0.5*a*dt²
-compute a' at P'
-v' = v + 0.5*(a + a')*dt
-```
-- Cost: **2 force evals per step** (need `a` at old P *and* `a'` at new P).
-- Stability: symplectic, O(2) local accuracy. Better long-horizon energy conservation than semi-implicit Euler.
-- Problem: 2 force evals = 2× attract kernel cost = 2× dominant pipeline cost per frame. Non-starter unless we split across frames (breaks physics).
-- Forum note: goes unstable with stiff forces unless velocity is clamped (which we already do, so not a blocker — but the perf cost is).
-- **Rejected on cost.**
-
-**4. RK4 (Runge-Kutta 4th order)**
-```
-4 weighted force evaluations per step, combined as 1/6(k1 + 2k2 + 2k3 + k4)
-```
-- Cost: **4 force evals per step.**
-- Stability: high O(4) local accuracy, but **not symplectic** — energy drifts on long oscillators (RK4 "maintains frequency but loses energy" — Gaffer).
-- 4× attract cost is prohibitive.
-- **Rejected on cost and energy behaviour.**
-
-**5. Leapfrog**
-- Algebraically equivalent to semi-implicit Euler in our configuration (we never store half-step velocity separately).
-- **No improvement over proposed.**
-
-### Decision
-
-**Semi-implicit Euler.** Reasons, in order of importance:
-1. **One force eval per frame** matches our pipeline cost model. Attract (the dominant kernel) runs once; future VDB contributors run once each. Verlet would double all of this.
-2. **Symplectic + bounded energy** means we don't need to tune for long-horizon drift. Damping bleeds any residual drift further.
-3. **Composes cleanly with damping and max_speed clamp** — both go around the velocity update, nothing tricky.
-4. **Battle-tested in game physics** at comparable dt. The regimes we care about (bounded forces, cosmetic growth, ~200 frame sims) are squarely where semi-implicit Euler shines.
-
-### Tuning parameters and their limits
-
-- **`damping * dt < 1`** — otherwise `(1 - damping*dt) < 0` and velocity flips sign. At 24fps (`dt ≈ 0.0417`), safe damping < 24. Document on the solver parm.
-- **`max_speed * dt ≥ step_size`** — otherwise topology never spawns children (arc_since_spawn never reaches threshold). Recommend default `max_speed = 2 * step_size / dt`.
-- **`max_speed * dt` not too large** — if one frame traverses many node-lengths, polylines zig-zag visually. Keep `max_speed * dt` in O(step_size).
-- **No stiff forces** — our attract/tropism strengths are bounded by user parms, no spring-like `1/d² → ∞` behaviour once `kill_radius` clamps the falloff. Semi-implicit Euler is stable in this regime without further precaution.
-
-### Future: if we later need higher accuracy
-
-- If users report visible jitter at low damping or want perfectly smooth inertia, revisit Velocity Verlet and accept the 2× cost. Cheapest mitigation first: increase substeps (run integrate twice per frame with `dt/2`) — only doubles integrate cost, not force-eval cost (same attract result reused). This is a drop-in upgrade that doesn't change the architecture.
-
-### Sources
-- [Integration Basics — Gaffer on Games](https://gafferongames.com/post/integration_basics/)
-- [Semi-implicit Euler method — Wikipedia](https://en.wikipedia.org/wiki/Semi-implicit_Euler_method)
-- [Verlet integration — Wikipedia](https://en.wikipedia.org/wiki/Verlet_integration)
-- Forum discussion: [Stiff Springs, Velocity Verlet vs Semi-Implicit Euler — GameDev.net](https://comic.gamedev.net/forums/topic/586988-stiff-springs-velocity-verlet-vs-semi-implicit-euler/)
+Spun out to [physics.md](./physics.md) — full candidate comparison, decision rationale, and tuning limits. Summary: **semi-implicit Euler** (one force eval per frame, symplectic, bounded energy, composes cleanly with damping + velocity clamp). Verlet / RK4 rejected on force-eval cost; explicit Euler rejected on stability.
 
 ---
 
@@ -218,11 +145,9 @@ grid_bounds → grid_count → prefix_sum → grid_scatter
 - No `did_grow` / `new_P` writes anywhere.
 - **Why the nudge is velocity, not position:** segment starts at length 0 (parent and child at same P), which matches the tip-extension path. The integrator grows the segment over the child's lifetime.
 
-### `cull` (unchanged logic + dead-tip cull)
-- Existing attractor stall/kill logic unchanged.
-- Add dead-tip cull for tree nodes: if `is_tree_node==1 AND is_tip==1 AND length(velocity) < v_min_tip AND att_count==0` for `tip_stall_frames`, set `active=0`. Reuse `stall_count` mechanism with `|v|` threshold instead of distance delta, or add `tip_stall_count`.
-- Rationale for `att_count==0` (rather than shared `acc`): a tip that has no attractor pulling it is a dead end for SCA coverage purposes; tropism or VDB-field pushes alone shouldn't keep an otherwise-uncolonized tip alive indefinitely.
-- New parms: `v_min_tip` (float, default 0.01), `tip_stall_frames` (int, default 20).
+### `cull` (attractor stall only)
+- Attractor stall/kill logic unchanged: immediate kill within `kill_radius`, stall kill when `closest_dist` stops improving for `stall_frames`, empty-neighborhood guard on `best_d2 < FLT_MAX`.
+- **Dead-tip cull tried and dropped (Stage 2, Apr 2026).** Flickered newborn tips; orphan tips are cheap (attract only writes to picked nodes); interior branching resurrects dead regions when new attractors arrive. If stranded-tip perf matters later: newborn grace period (`@Time - birth_time >= grace`) or geometric bounds test against scatter bbox.
 
 ### `grid_count`, `grid_scatter`
 - Remove `is_arrived<1` filter (attribute gone). Replace with `is_tree_node<0.5` only. Attract searches over all tree nodes (not just arrived ones) because every tree node exists in "final" state now — no walking.
@@ -274,14 +199,14 @@ grid_bounds → grid_count → prefix_sum → grid_scatter
 **Commit as** `feat: physics integrator replaces direct-step motion`.
 
 ### Stage 2 — Polish & cleanup
-- Dead-tip cull in `cull` kernel (velocity-based stall). Add `v_min_tip`, `tip_stall_frames` parms.
+- Dead-tip cull: tried and dropped (flickered newborn tips, orphans are cheap). See the `cull` section above for the revisit recipe.
 - Delete dead attribs from `del_grid_attr` if any remain; verify `is_arrived` doesn't leak via feedback.
 - Update `tree_growth.cl` comment block with force-contract documentation (contributors emit `normalized_dir × strength_parm`, skip non-tips, write to shared `acc_*` — attract is the only exception and owns its own `att_*` accumulator).
 - **Spin out the Integrator Survey section of this plan into `.claude/physics.md`** so it lives alongside `network.md` and `tree_growth_plan.md` as a reference doc. Link from `.claude/network.md`.
 - Update tracking copies under `d:/SPEC/BioGrowth/hou/scripts/ocl/sop/*.cl` to match live snippets.
 - Update `.claude/network.md` and `.claude/tree_growth_plan.md` to document the physics pipeline (new attribs, new kernels, force-scope policy, arc-length spawning). Update `project_biogrowth.md` memory.
 
-**Commit as** `refactor: physics cleanup, docs, dead-tip cull`.
+**Commit as** `refactor: physics cleanup, docs`.
 
 ## Critical Files
 
@@ -290,7 +215,7 @@ Live code (AppData\Temp\*, current session prefixes — will change on reboot):
 - `41_topology_snippet.vfl` — arc-length spawn, is_tip, child v inheritance
 - `46_attract_kernelcode.cl` — force contributor
 - `47_grow_kernelcode.cl` → rename to `integrate` — full rewrite
-- `40_cull_kernelcode.cl` — add dead-tip cull
+- `40_cull_kernelcode.cl` — attractor stall only (dead-tip cull tried and reverted)
 - `37_grid_count_kernelcode.cl`, `39_grid_scatter_kernelcode.cl`, `38_prefix_sum_snippet.vfl` — drop is_arrived filter and the `grid_dirty` early-return
 - `48_grid_dirty_snippet.vfl` — **delete the node** (see [grid_dirty.md](./grid_dirty.md))
 - `61_set_grid_dirty_snippet.vfl` (outside solver) — **delete the node**
@@ -306,7 +231,6 @@ Solver spare parms to add/promote:
 - `attract_strength` (float, default 1.0)
 - `tropism_strength` (float, default 0.0 — off by default; turn on for biased growth)
 - `child_velocity_inherit` (float, default 0.5)
-- `v_min_tip` (float, default 0.01), `tip_stall_frames` (int, default 20)
 
 Kept as-is: `step_size`, `perception_radius`, `kill_radius`, `tropism` (float3 direction), `stall_frames`.
 
@@ -319,7 +243,7 @@ End-to-end on the sim timeline:
 4. **Physics parameter sweep** — vary `damping` 0.5 / 2 / 8: low damping should show overshoot/oscillation, high damping should look nearly-quasistatic. Confirms integrator responds.
 5. **Child inheritance sweep** — `child_velocity_inherit = 0 / 0.5 / 1.0`: visible branching character shift (crisp angles → smooth continuation).
 6. **Interior branching** — place an attractor whose closest tree node is an interior (non-tip) segment. On the next topology pass, the interior node should spawn a new tip-child that begins growing toward the attractor. Confirms the interior-branching path triggers and that the parent interior does NOT drift (its `P` remains exactly what it was at the moment `is_tip` flipped to 0).
-7. **Attractor-less region** — tip entering a volume with no attractors: should damp to stop within `tip_stall_frames`, then cull.
+7. **Attractor-less region** — tip entering a volume with no attractors: under tropism, drifts at steady-state `tropism_strength / damping`; with `tropism_strength=0`, damps to stop. Does not cull (no dead-tip cull in current build — see the `cull` section for the reintroduction recipe).
 8. **Tropism biases tips only** — set `tropism_strength=2`, default direction `{0,-1,0}`: all tips bend downward as they grow; existing interior segments stay exactly where they were spawned (visible as a dataset-diff against a `tropism_strength=0` cook — interior point positions should match bit-for-bit).
 9. **Perf** — compare ms/frame at frame 175 vs `feature/vdb-constraints` baseline (~300ms). Grid is now rebuilt every frame (was gated by `grid_dirty`); expect a small regression, should stay sub-ms at our scale. Attract kernel cost is essentially unchanged (same 27-cell search, same single-winner atomic-add pattern; only change is the skip-non-tips filter inside the loop).
 

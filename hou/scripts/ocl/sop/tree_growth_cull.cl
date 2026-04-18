@@ -1,7 +1,7 @@
 #include "$HIP/scripts/ocl/include/tree_growth.cl"
 
 #bind point &P                   float3
-#bind point is_attractor         int    read
+#bind point  is_attractor        int    read
 #bind point &active              int
 #bind point &closest_dist        float
 #bind point &prev_closest_dist   float
@@ -56,15 +56,13 @@
         }
     }
 
-    float cdist = best_d2 < FLT_MAX ? sqrt(best_d2) : FLT_MAX;
-    @closest_dist.set(cdist);
-
-    if (cdist >= @prev_closest_dist)
-        @stall_count.set(@stall_count + 1);
-    else
-        @stall_count.set(0);
-
-    if (@stall_count >= @stall_frames) @active.set(0);
-
-    @prev_closest_dist.set(cdist);
+    // Empty-neighborhood guard: stall state only updates on a real neighbor.
+    if (best_d2 < FLT_MAX) {
+        float cdist = sqrt(best_d2);
+        @closest_dist.set(cdist);
+        if (cdist >= @prev_closest_dist) @stall_count.set(@stall_count + 1);
+        else                              @stall_count.set(0);
+        if (@stall_count >= @stall_frames) @active.set(0);
+        @prev_closest_dist.set(cdist);
+    }
 }

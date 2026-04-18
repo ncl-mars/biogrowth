@@ -135,17 +135,15 @@ Outer filter: `is_tree_node == 1`. Two independent paths:
 
 Arc-length on the tip path preserves overshoot and is drift-free under variable `dt`. No `did_grow` / `new_P` / `target_P` writes — those attributes are gone.
 
-### cull (OpenCL @KERNEL) — stall-based, now with dead-tip cull
-Runs over attractors **and** tree nodes.
+### cull (OpenCL @KERNEL) — attractor stall
+Runs over attractors only (early-return on `is_attractor < 0.5`).
 
-Attractor path (unchanged logic):
 - 27-cell neighbor search for closest tree-node distance (`closest_dist`).
 - Immediate kill: any tree node within `kill_radius` → `active=0`.
 - Stall kill: `closest_dist >= prev_closest_dist` for `stall_frames` consecutive frames → `active=0`.
 - Empty-neighborhood guard: stall state only updates when the search actually found a tree node (`best_d2 < FLT_MAX`).
 
-Dead-tip path (Stage 2):
-- Tips with `|velocity| < v_min_tip AND att_count == 0` for `tip_stall_frames` → `active=0`. A tip with no attractor pulling it is a dead-end for SCA coverage.
+**No dead-tip cull.** We tried it (Stage 2, Apr 2026) and dropped it: newborn tips flickered in/out before accumulating attract signal, and orphan tips are cheap (attract writes to them only when picked). If perf ever degrades from stranded tips, revisit with either a newborn grace period (`@Time - birth_time >= grace`) or a geometric bounds test (tip `P` outside scatter bbox → `active=0`).
 
 ### del_unactive1 + blast_unactive
 Group Expression creates `del` group from `@active==0`. Blast deletes. Runs every frame — no switchif cycling.
@@ -199,5 +197,3 @@ See the plan's "Force contract enforcement" guardrail for failure modes.
 | `tropism` | float3 | `{0,-1,0}` | built-in tropism direction |
 | `tropism_strength` | float | 0.0 | off by default; turn up for biased growth |
 | `child_velocity_inherit` | float | 0.5 | `child.v = parent.v × this` on spawn |
-| `v_min_tip` | float | 0.01 | dead-tip cull velocity threshold (Stage 2) |
-| `tip_stall_frames` | int | 20 | dead-tip cull frame count (Stage 2) |
