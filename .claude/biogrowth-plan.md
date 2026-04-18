@@ -26,12 +26,13 @@ Branch: `feature/physics` (already checked out, branched from `feature/vdb-const
 - **Only tips integrate.** The integrate kernel early-returns on non-tips. Interior nodes are frozen. This makes the whole plan robust by construction: no drift → no broken polylines. Force contributors are expected to skip non-tips on their side too (cheap early-return in the inner loop) — writing to non-tip accumulators is harmless but wasteful.
 - **Child velocity inheritance is configurable.** Expose `child_velocity_inherit` (float parm, 0..1, default 0.5) on the solver. `child.v = parent.v * child_velocity_inherit`. Leaves room later for an envelope/falloff generator driving this per-node by depth, local density, or age.
 - **Attract has its own accumulator; all other contributors share a second one.** `attract` writes to `att_ix/iy/iz` and increments `att_count`. Integrate averages attract's sum by `att_count` so a tip chosen by 50 attractors doesn't get 50× the force of a tip chosen by 1. **All other contributors** (tropism v1; future VDB chain) atomic-add `normalized_dir × strength_parm` into a shared `acc_ix/iy/iz` — no count, no averaging, just raw vector sum. Each contributor's strength parm is its own knob; composition is linear addition. This keeps attract's coverage-averaging semantics intact without diluting other contributors.
-- **`attract` is winner-take-all, restricted to tips, with a fallback search.** Each attractor picks the **closest tree-node that is a tip** within `perception_radius`, not the overall closest. During the 27-cell search, skip any candidate where `is_tip<1`; track `best_d2` over tips only. If no tip falls inside `perception_radius`, this attractor contributes nothing this frame (waits for a tip to enter range). This preserves the coverage logic of classical SCA (each attractor consumed by exactly one tip-growth event).
+- **`attract` is winner-take-all over *any* tree node (classical SCA).** Each attractor picks the overall closest tree-node (tip or interior) within `perception_radius`. Writing to interior nodes is how classical SCA produces side-branches: an interior trunk-node that happens to be the closest thing to a fresh attractor accumulates signal and spawns a new tip on the next topology pass. Restricting attract to tips-only eliminates this mechanism → single-trunk growth only. **This was a design revision (Stage 1b):** the earlier plan filtered candidates by `is_tip<1` and produced no branching; we reverted the filter.
+- **Interior nodes accumulate attract signal but don't move.** Integrate still early-returns on `is_tip<1` — only tips integrate. Interior accumulators are consumed by `topology`'s interior-branching path (see Per-Kernel Changes), which spawns a new tip-child at the interior node's position when `att_count > 0`, then resets the parent's accumulators. This preserves polyline coherence (interior geometry never moves) while restoring branching.
 - **Tip detection via `i@is_tip`** maintained in `topology`: seed has `is_tip=1`; on spawn, parent → `is_tip=0`, child → `is_tip=1`. O(1), no graph walk.
 - **Semi-implicit Euler** with damping and velocity clamp: `v = (v + a*dt) * max(0, 1 - damping*dt); |v| = min(|v|, max_speed); P += v*dt`. See Integrator Survey section for why this over Verlet / RK4 / explicit Euler.
 - **Arc-length spawning** replaces `did_grow`: each node accumulates `arc_since_spawn += length(v*dt)`; topology spawns when `>= step_size` and subtracts `step_size` (preserves overshoot, drift-free under variable `dt`).
 - **`is_arrived`, `target_P`, `did_grow`, `new_P` all disappear.** Walking and arrived collapse into "integrate under physics."
-- **Force contract:** contributors emit `normalized_direction × strength_parm` before atomic-add, and skip non-tips. Decouples each field's internal scale from user tuning. Documented in `tree_growth.cl` as a comment block.
+- **Force contract:** contributors emit `normalized_direction × strength_parm` before atomic-add. Scope (tips-only vs. any tree node) is per-contributor: **attract writes to any tree node** (drives branching); tropism is inline in integrate (tips-only by construction); future VDB contributors choose their own scope. Accumulators on interior nodes that don't trigger branching must still be reset per-frame (today this is safe because only attract writes to interior, and topology resets `att_*` when it branches; a future contributor writing to `acc_*` on interiors would need a reset path — see Stage 2 gotcha).
 - **Fixed-point scale for force sums:** drop from `TG_DIR_SCALE=1e6` to `1e4`. At 1e6, int32 saturates at ~2140 unit-vectors — hotspot nodes near the seed can exceed this. 1e4 gives ~214k headroom with plenty of precision for force directions.
 
 ## Integrator Survey
@@ -144,30 +145,26 @@ grid_bounds → grid_count → prefix_sum → grid_scatter
 
 ## Per-Kernel Changes
 
-### `attract` (force contributor — winner-take-all on tips, with fallback)
-- Bindings: same as today, plus `is_tip int read` (of the candidate tree nodes, via an `all_is_tip` pointer derived from `@is_tip.data`), plus attract-only writable accumulator `&att_ix/iy/iz int` and `&att_count int`.
+### `attract` (force contributor — winner-take-all, any tree node)
+- Bindings: current `&P, is_attractor, active, &closest_node, &att_ix/iy/iz, &att_count` + grid detail arrays. **No** `is_tip` filter.
 - Filter: `is_attractor < 0.5 return; active < 0.5 return;`.
-- Loop: 27-cell search as today, but **skip non-tips during candidate evaluation** — `best_d2` tracks the closest *tip* only. Pseudo-code:
+- Loop: 27-cell search picks the overall-closest tree-node within `perception_radius`:
   ```
   int   best    = -1;
   float best_d2 = perception_radius * perception_radius;
   for each neighbor cell (27-cell loop):
     for each node_idx in cell:
-      if (all_is_tip[node_idx] < 1) continue;      // SCA coverage: tips only
       float3 npos  = vload3(node_idx, all_P);
       float  d2    = dot(apos - npos, apos - npos);
       if (d2 < best_d2) { best_d2 = d2; best = node_idx; }
-  if (best < 0) return;                            // no tip in perception_radius → skip frame
-  float3 dir = tg_safe_normalize(vload3(best, all_P) - apos);   // pull TOWARD attractor (tip → attractor)
-  // NOTE the sign: current code writes `apos - node.P` (away from attractor).
-  // We're flipping it here so `dir` is a true seek-direction.
-  // Verify against the live attract kernel before edit — preserve whatever sign works today.
-  tg_atomic_add_dir(att_ix, att_iy, att_iz, best, dir * attract_strength);
+  if (best < 0) return;                            // no tree-node in perception_radius
+  float3 dir = tg_safe_normalize(apos - npos_best) * attract_strength;  // seek: tip → attractor
+  tg_atomic_add_dir(att_ix, att_iy, att_iz, best, dir);
   atomic_inc(&att_count[best]);
   ```
 - Parms: single `attract_strength` (float, default 1.0).
-- If the overall-closest tree-node is an interior segment (non-tip), the skip-non-tips rule means we keep scanning the same 27 cells for the closest *tip* instead. If no tip is in `perception_radius` of the attractor, this attractor sits idle this frame — it will contribute next frame when a growing tip enters its range.
-- `closest_node` write is preserved only if you still want it for debug/viz; can be dropped.
+- **Sign note:** `apos - npos_best` = (attractor_pos - tree_node_pos), a direction vector pointing *from* the tree node *toward* the attractor. This is the correct seek direction for pulling the node in.
+- `closest_node` write is kept for debug/viz; can be dropped if unused.
 
 ### `integrate` (new — replaces `grow`)
 - Bindings: `&P, &velocity, &att_ix/iy/iz, &att_count, &acc_ix/iy/iz, &arc_since_spawn, is_tree_node int read, is_tip int read`.
@@ -208,12 +205,18 @@ grid_bounds → grid_count → prefix_sum → grid_scatter
 - Invariant: single writer per node; no cross-point reads.
 - Composition math: `a = (att_sum / att_count) + Σ_i (contributor_i_dir × contributor_i_strength) + (trop_dir × trop_strength)`. Each contributor owns its strength; attract's coverage-averaging is isolated to the `att_*` slot.
 
-### `topology` (arc-length spawning)
-- Filter: `if (i@is_tree_node < 1) return; if (i@is_tip < 1) return; if (f@arc_since_spawn < chf("step_size")) return;`
-- Spawn child at `v@P` (parent's current position — tail), polyline parent→child.
-- Child attribs: `v=parent.velocity * chf("child_velocity_inherit"), arc_since_spawn=0, att_*=0, att_count=0, acc_*=0, is_tip=1, is_tree_node=1, active=1, birth_time=@Time`.
-- Parent: `i@is_tip=0; f@arc_since_spawn -= chf("step_size"); v@velocity={0,0,0};` (parent freezes — interior node, never integrates again).
-- No `did_grow` / `new_P` writes.
+### `topology` (two spawn paths)
+- Outer filter: `if (i@is_tree_node < 1) return;`
+- **Tip extension path:** `i@is_tip == 1 && f@arc_since_spawn >= chf("step_size")` → spawn child at `v@P` (parent's current position — tail of the new segment), polyline parent→child.
+  - Child: `is_tip=1, is_tree_node=1, active=1, birth_time=@Time, velocity = parent.velocity * child_velocity_inherit, arc_since_spawn=0, att_*=0, att_count=0, acc_*=0`.
+  - Parent: `i@is_tip=0; v@velocity={0,0,0}; f@arc_since_spawn -= chf("step_size");` (parent freezes — interior node).
+  - `return;` — one spawn per point per frame.
+- **Interior branching path:** `i@is_tip == 0 && i@att_count > 0` → interior node has been targeted by ≥1 attractor. Spawn new tip at parent's P.
+  - Decode direction: `vector dir = normalize(set((float)i@att_ix, (float)i@att_iy, (float)i@att_iz));` (scale factor cancels under normalize — no need to touch `TG_DIR_SCALE` in VEX).
+  - Child: same attribs as tip-extension child, but `velocity = dir * 1e-3` (tiny nudge — enough to make the child strictly closer to the attractor next frame than the parent; integrator accelerates it from there).
+  - Parent: reset `i@att_ix=0; i@att_iy=0; i@att_iz=0; i@att_count=0; i@acc_ix=0; i@acc_iy=0; i@acc_iz=0;` — parent remains interior. Reset prevents re-spawn pile-up next frame.
+- No `did_grow` / `new_P` writes anywhere.
+- **Why the nudge is velocity, not position:** segment starts at length 0 (parent and child at same P), which matches the tip-extension path. The integrator grows the segment over the child's lifetime.
 
 ### `cull` (unchanged logic + dead-tip cull)
 - Existing attractor stall/kill logic unchanged.
@@ -315,7 +318,7 @@ End-to-end on the sim timeline:
 3. **Polyline coherence** — cook to frame 175, inspect segments: no two linked points should ever be farther apart than `~step_size + ε`, and no segment should cross itself. This is the safety net for "only tips integrate." If any segment stretches, `is_tip` maintenance is broken somewhere and interior nodes are drifting. Hard failure.
 4. **Physics parameter sweep** — vary `damping` 0.5 / 2 / 8: low damping should show overshoot/oscillation, high damping should look nearly-quasistatic. Confirms integrator responds.
 5. **Child inheritance sweep** — `child_velocity_inherit = 0 / 0.5 / 1.0`: visible branching character shift (crisp angles → smooth continuation).
-6. **Attract tip-only fallback** — place an attractor whose overall-closest tree node is an interior segment but which has a tip somewhere else in its perception_radius: pull must go to that tip, not the segment. Confirms the skip-non-tips rule works and the interior segment does NOT drift under attract. Conversely: attractor with no tip in range → no contribution, attractor sits idle until a tip enters.
+6. **Interior branching** — place an attractor whose closest tree node is an interior (non-tip) segment. On the next topology pass, the interior node should spawn a new tip-child that begins growing toward the attractor. Confirms the interior-branching path triggers and that the parent interior does NOT drift (its `P` remains exactly what it was at the moment `is_tip` flipped to 0).
 7. **Attractor-less region** — tip entering a volume with no attractors: should damp to stop within `tip_stall_frames`, then cull.
 8. **Tropism biases tips only** — set `tropism_strength=2`, default direction `{0,-1,0}`: all tips bend downward as they grow; existing interior segments stay exactly where they were spawned (visible as a dataset-diff against a `tropism_strength=0` cook — interior point positions should match bit-for-bit).
 9. **Perf** — compare ms/frame at frame 175 vs `feature/vdb-constraints` baseline (~300ms). Grid is now rebuilt every frame (was gated by `grid_dirty`); expect a small regression, should stay sub-ms at our scale. Attract kernel cost is essentially unchanged (same 27-cell search, same single-winner atomic-add pattern; only change is the skip-non-tips filter inside the loop).

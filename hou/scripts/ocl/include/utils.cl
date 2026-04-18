@@ -22,4 +22,10 @@ float __attribute__((overloadable)) dot2(float3 v ) { return dot(v,v); }
 float __attribute__((overloadable)) ndot(float2 a, float2 b ) { return a.x*b.x - a.y*b.y; }
 
 
+inline float3 __attribute__((overloadable))  limit(float3 v, float max_len) {
+    float sp    = length(v);
+    float scale = fmin(1.0f, max_len / (sp + 1e-12f));
+    return v * scale;
+}
+
 #endif

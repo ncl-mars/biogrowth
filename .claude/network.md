@@ -92,14 +92,13 @@ Runs over every point. Skips non-tree-nodes. Claims `sorted_idx[cell_start + cel
 
 Grid is rebuilt unconditionally every frame. The previous `grid_dirty` gate was retired with the physics refactor — see [grid_dirty.md](./grid_dirty.md) for the archived mechanism and re-introduction recipe.
 
-### attract (OpenCL @KERNEL) — winner-take-all on tips
+### attract (OpenCL @KERNEL) — winner-take-all over any tree node
 Runs over every point. Skips non-attractors / inactive attractors. For each active attractor:
-- 27-cell neighbor search in `sorted_idx[]`.
-- **Skip non-tip candidates** (`all_is_tip[node_idx] < 1`). `best_d2` tracks the closest *tip* within `perception_radius` only.
-- If no tip in range → skip frame (attractor sits idle; will contribute next frame when a tip enters range).
-- If winner found: decode direction (tip → attractor), atomic-add `normalized_dir × attract_strength` into the winning tip's `att_ix/iy/iz`, `atomic_inc(att_count[winner])`.
+- 27-cell neighbor search in `sorted_idx[]`. No `is_tip` filter — attract picks the overall-closest tree-node (tip or interior) within `perception_radius`.
+- If no tree-node in range → skip frame.
+- If winner found: direction = `normalize(attractor_pos - node_pos) × attract_strength`, atomic-add into the winner's `att_ix/iy/iz`, `atomic_inc(att_count[winner])`.
 
-Attract owns the `att_*` accumulator exclusively. This preserves the coverage-averaging semantics (a tip picked by N attractors averages the directions in integrate) without diluting other contributors.
+Attract owns the `att_*` accumulator exclusively. Writes to interior nodes are how classical SCA branching works: the interior node's `att_count` triggers `topology`'s interior-branching path (see below), which spawns a new side-tip at the interior position.
 
 ### integrate (OpenCL @KERNEL) — replaces the old `grow`
 Runs over every point. Early return on `is_tree_node < 0.5` OR `is_tip < 0.5`. **Interior nodes never move.**
@@ -119,15 +118,22 @@ arc_since_spawn += |v'*dt|
 
 Resets `att_*`, `att_count`, `acc_*` to 0.
 
-### topology (Attribute Wrangle, point) — arc-length spawning
-Filters to `is_tree_node==1 AND is_tip==1 AND arc_since_spawn >= step_size`.
+### topology (Attribute Wrangle, point) — two spawn paths
+Outer filter: `is_tree_node == 1`. Two independent paths:
 
-On spawn:
+**Tip extension** — fires on `is_tip == 1 AND arc_since_spawn >= step_size`:
 - Add child at `v@P` (parent's current position — tail). Polyline parent→child.
-- Child attribs: `P=parent.P`, `v=parent.velocity × child_velocity_inherit`, `arc_since_spawn=0`, `att_*=0`, `att_count=0`, `acc_*=0`, `is_tip=1`, `is_tree_node=1`, `active=1`, `birth_time=@Time`.
-- Parent: `i@is_tip=0`, `f@arc_since_spawn -= step_size`, `v@velocity={0,0,0}` (interior node, frozen forever).
+- Child: `v=parent.velocity × child_velocity_inherit`, `arc_since_spawn=0`, `att_*/acc_*/att_count=0`, `is_tip=1`, `is_tree_node=1`, `active=1`, `birth_time=@Time`.
+- Parent: `is_tip=0`, `arc_since_spawn -= step_size`, `velocity={0,0,0}` (frozen interior).
+- Early return — one spawn per point per frame.
 
-No `did_grow` / `new_P` / `target_P` writes — those attributes are gone. Arc-length preserves overshoot and is drift-free under variable `dt`.
+**Interior branching** — fires on `is_tip == 0 AND att_count > 0` (interior node was targeted by ≥1 attractor this frame):
+- Decode accumulated direction: `dir = normalize(set((float)att_ix, (float)att_iy, (float)att_iz))` (scale factor cancels under normalize).
+- Add child at `v@P` (same position as parent — segment starts at length 0). Polyline parent→child.
+- Child: `velocity = dir × 1e-3` (tiny directional nudge — just enough to make the child strictly closer to the attractor than the parent next frame; integrator accelerates it from there). `is_tip=1`, rest matches tip-extension child.
+- Parent: reset `att_*/att_count/acc_*` to 0 (prevents re-spawn pile-up). Parent stays `is_tip=0`, `velocity={0,0,0}`.
+
+Arc-length on the tip path preserves overshoot and is drift-free under variable `dt`. No `did_grow` / `new_P` / `target_P` writes — those attributes are gone.
 
 ### cull (OpenCL @KERNEL) — stall-based, now with dead-tip cull
 Runs over attractors **and** tree nodes.
