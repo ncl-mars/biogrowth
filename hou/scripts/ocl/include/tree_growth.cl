@@ -37,12 +37,16 @@ inline int tg_cell_valid(int3 coord, int3 grid_res) {
         && coord.z >= 0 && coord.z < grid_res.z;
 }
 
-// ---------------------------------------------------------------------------
-// Fixed-point atomic float3 accumulation (OpenCL 1.2 — int atomics only)
-// Scale: TG_DIR_SCALE. Decode with tg_decode_dir().
-// ---------------------------------------------------------------------------
 
-#define TG_DIR_SCALE 1000000.0f
+// ---------------------------------------------------------------------------
+// Fixed-point scale for atomic float3 accumulation.(OpenCL 1.2 — int atomics only)
+// int32 saturates at ~2.14e9; at scale 1e4 each axis can hold ~214k unit-vectors
+// before overflow — safe for hotspot nodes picked by many contributors.
+// Force contract: every contributor must emit `normalized_dir * strength_parm`
+// before calling tg_atomic_add_dir so the accumulator stays O(n_contributors).
+// ---------------------------------------------------------------------------
+#define TG_DIR_SCALE 10000.0f
+
 
 inline void tg_atomic_add_dir(global int* gx, global int* gy, global int* gz,
                                int idx, float3 dir) {
