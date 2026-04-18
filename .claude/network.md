@@ -61,9 +61,9 @@ Single geometry stream inside the solver — tree nodes and attractors stay merg
               |
        [Attribute Wrangle: topology]
               |
-       [Delete: del_unactive]
+       [Group Expression: del_unactive1]   group "del" = @active==0
               |
-       [switchif1]    <-- bypass del_unactive 19/20 frames
+       [Blast: blast_unactive]              group "del", delete non-selected off
               |
        [Attribute Delete: del_grid_attr]
               |
@@ -111,8 +111,10 @@ Runs over attractors. 27-cell neighbor search for closest tree node distance (`c
 ### topology (Attribute Wrangle, point)
 Runs over tree nodes with `did_grow == 1`. Creates the child point at parent `P` (not `new_P` — the child will walk to `new_P` via its own is_arrived=0 state), sets child attribs (is_tree_node=1, is_attractor=0, is_arrived=0, active=1, target_P=parent's new_P, birth_time=@Time), creates a polyline parent→child, flips `grid_dirty = [1]`, resets parent's `did_grow = 0` and `new_P = 0`.
 
-### del_unactive (Delete) + switchif1 bypass
-Deletes all points with `active < 0.5`. Gated by a Switch-If expression `$F % 20 != 0` that bypasses the Delete 19 frames out of 20 — solver time dropped from ~7.85s → ~3.56s in profiling. Consumed attractors stick around as inert points for up to 20 frames, which is fine (cull keeps them `active=0` and filters skip them).
+### del_unactive1 (Group Expression) + blast_unactive (Blast)
+Group Expression creates point group `del` from `@active==0`, Blast deletes the group. Runs every frame — no switchif cycling needed.
+
+The original implementation was a single Delete SOP with inline expression `@active<0.5`, gated by a switchif `$F%20!=0` to amortize cost. Profiling showed the inline expression evaluation in Delete was the dominant cost (not the point removal itself). Group Expression evaluates the same condition much faster, so Group+Blast running every frame costs roughly the same as the cycled Delete. Blast is marginally faster than Delete-by-group, but the expression eval was the real win. Bonus: inactive points no longer linger up to 20 frames in the geometry dragging all the kernel filters.
 
 ### del_grid_attr (Attribute Delete)
 Strips transient grid attributes before the geometry feeds back into Prev_Frame: `cell_count`, `cell_start`, `cell_offset`, `sorted_idx`, `cell_size`, `total_cells`, `grid_min`, `grid_res`. **Does NOT strip `grid_dirty`** — that one persists across frames as part of the solver state.
