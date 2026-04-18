@@ -23,9 +23,6 @@ Single geometry stream inside the solver — tree nodes and attractors stay merg
          |    velocity={0,0,0},                         |
          |    arc_since_spawn=0,                 [switchif1]  <-- frame-1 gate:
          |    att_*=0, acc_*=0, active=1, ...     $SF==1 only (temporary)
-         |                                              |
-   [Attribute Wrangle: set_grid_dirty]                  |
-         |    i[]@grid_dirty = array(1);                |
          v                                              v
        (input 1)                                    (input 2)
            \                                           /
@@ -36,8 +33,6 @@ Single geometry stream inside the solver — tree nodes and attractors stay merg
                        |         |
                [attractors_rest]  [tree_nodes]
 ```
-
-**set_grid_dirty** lives outside the solver. Puts initial `grid_dirty = [1]` onto the seed stream. Kept through the refactor pending the Stage 1 perf measurement; deletion is conditional.
 
 **Note on `switchif1` (frame-1 attractor gate).** Temporary bootstrap. The pipeline already supports streaming attractors via `merge_new_attractors` — each frame, Input 2 of the solver is merged in, so in principle new attractors can appear on any frame. The switchif currently clamps this to `$SF == 1` for a one-shot scatter. Relaxing the gate (or replacing Input 2 with an animated source) is how time-additive attractor animation lands. When that happens, two things to revisit:
 - **Cull stall-state on new attractors.** Fresh attractors arrive with `stall_count=0, prev_closest_dist=0`. On their first cull pass, `closest_dist ≥ 0` will tick `stall_count` immediately. Either init `prev_closest_dist` to a large value in `set_attractor` (which already runs on new attractors before merge), or guard the first-visit with a `visited` flag.
@@ -60,8 +55,6 @@ Single geometry stream inside the solver — tree nodes and attractors stay merg
        [Attribute Wrangle: prefix_sum]
               |
        [OpenCL: grid_scatter]
-              |
-       [Attribute Wrangle: grid_dirty]    <-- clear step (may be retired)
               |
        [OpenCL: attract]
               |
@@ -89,16 +82,15 @@ Combines prev-frame geometry (tree nodes + surviving attractors) with the Input 
 `getbbox_min(0) / getbbox_max(0)` over all points, expand by `pad = cell_size` (`cell_size = perception_radius`). Derives `v@grid_min`, `v@grid_res`, `f@cell_size`, `i@total_cells`. Reinits `cell_count[]`, `cell_start[]`, `cell_offset[]`, `sorted_idx[]` to zero-filled detail int[] every frame.
 
 ### grid_count (OpenCL @KERNEL)
-Runs over every point. Skips `is_tree_node < 0.5`. Guards on `grid_dirty[0] < 1` (early-return if grid clean). `atomic_inc(cell_count[cell_id])` per qualifying tree node.
+Runs over every point. Skips `is_tree_node < 0.5`. `atomic_inc(cell_count[cell_id])` per qualifying tree node.
 
 ### prefix_sum (Attribute Wrangle, detail)
-Guards on `grid_dirty[0] < 1`. Serial exclusive prefix sum over `cell_count[]` into `cell_start[]`. Resets `cell_offset[]` to zero.
+Serial exclusive prefix sum over `cell_count[]` into `cell_start[]`. Resets `cell_offset[]` to zero.
 
 ### grid_scatter (OpenCL @KERNEL)
-Runs over every point. Skips non-tree-nodes. Guards on `grid_dirty[0] < 1`. Claims `sorted_idx[cell_start + cell_offset++] = ptnum` atomically. After this pass, `sorted_idx[]` holds tree-node indices grouped by cell.
+Runs over every point. Skips non-tree-nodes. Claims `sorted_idx[cell_start + cell_offset++] = ptnum` atomically. After this pass, `sorted_idx[]` holds tree-node indices grouped by cell.
 
-### grid_dirty (Attribute Wrangle, detail) — **clear step**
-Single line: `i[]@grid_dirty[0] = 0;`. Marks grid clean after rebuild. Integrate (every frame, because tips always move) flips it back to 1 for next frame. Effectively always-true, kept as a safety net.
+Grid is rebuilt unconditionally every frame. The previous `grid_dirty` gate was retired with the physics refactor — see [grid_dirty.md](./grid_dirty.md) for the archived mechanism and re-introduction recipe.
 
 ### attract (OpenCL @KERNEL) — winner-take-all on tips
 Runs over every point. Skips non-attractors / inactive attractors. For each active attractor:
@@ -125,7 +117,7 @@ P' = P + v'*dt
 arc_since_spawn += |v'*dt|
 ```
 
-Resets `att_*`, `att_count`, `acc_*` to 0. Sets `grid_dirty[0] = 1` (tips moved, grid now stale).
+Resets `att_*`, `att_count`, `acc_*` to 0.
 
 ### topology (Attribute Wrangle, point) — arc-length spawning
 Filters to `is_tree_node==1 AND is_tip==1 AND arc_since_spawn >= step_size`.
@@ -153,23 +145,7 @@ Dead-tip path (Stage 2):
 Group Expression creates `del` group from `@active==0`. Blast deletes. Runs every frame — no switchif cycling.
 
 ### del_grid_attr (Attribute Delete)
-Strips transient grid attribs before feedback: `cell_count`, `cell_start`, `cell_offset`, `sorted_idx`, `cell_size`, `total_cells`, `grid_min`, `grid_res`. Does **NOT** strip `grid_dirty` (persists across frames).
-
----
-
-## grid_dirty — deferred decision
-
-Purpose under the current pre-refactor model: skip grid rebuild on frames where nothing structural changed.
-
-Under physics, tips move every frame, so the gate is effectively always-true. Two options:
-1. **Keep flag.** Integrate sets dirty=1 every frame. Zero behaviour change; keeps the safety net.
-2. **Delete flag.** Remove guards in grid_count/prefix_sum/grid_scatter; remove the clear wrangle and `set_grid_dirty`; drop the binding in integrate.
-
-Decision deferred to Stage 1 measurement: time frame 175 with the gate on vs. off. If regression is sub-ms, delete. Otherwise keep.
-
-**Current setters** (while alive): `set_grid_dirty` (outside solver, frame 1), `integrate` (every frame — tips moved).
-**Cleared by:** `grid_dirty` wrangle, every frame after rebuild.
-**Guarded by:** `grid_count`, `prefix_sum`, `grid_scatter`.
+Strips transient grid attribs before feedback: `cell_count`, `cell_start`, `cell_offset`, `sorted_idx`, `cell_size`, `total_cells`, `grid_min`, `grid_res`.
 
 ---
 
@@ -184,8 +160,6 @@ Decision deferred to Stage 1 measurement: time frame 175 with the gate on vs. of
 **Attractors:** `P`, `is_tree_node=0`, `is_attractor=1`, `active=1`, `closest_node`, `closest_dist`, `prev_closest_dist`, `stall_count`.
 
 **Detail (transient, stripped by del_grid_attr):** `cell_count[]`, `cell_start[]`, `cell_offset[]`, `sorted_idx[]`, `cell_size`, `total_cells`, `grid_min`, `grid_res`.
-
-**Detail (persistent across frames, pending deferral decision):** `grid_dirty[]` (length 1).
 
 ---
 

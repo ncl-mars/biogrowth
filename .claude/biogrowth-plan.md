@@ -31,7 +31,6 @@ Branch: `feature/physics` (already checked out, branched from `feature/vdb-const
 - **Semi-implicit Euler** with damping and velocity clamp: `v = (v + a*dt) * max(0, 1 - damping*dt); |v| = min(|v|, max_speed); P += v*dt`. See Integrator Survey section for why this over Verlet / RK4 / explicit Euler.
 - **Arc-length spawning** replaces `did_grow`: each node accumulates `arc_since_spawn += length(v*dt)`; topology spawns when `>= step_size` and subtracts `step_size` (preserves overshoot, drift-free under variable `dt`).
 - **`is_arrived`, `target_P`, `did_grow`, `new_P` all disappear.** Walking and arrived collapse into "integrate under physics."
-- **`grid_dirty` flag — decision deferred to measurement.** Under physics, tips move every frame, so the gate is effectively always true. Removing the flag and rebuilding every frame is likely sub-ms (attract's 27-cell search dominates regardless), but Stage 1 keeps the flag in place and only deletes it after a measured timing check confirms no meaningful regression. See Stage 1 for the deferral.
 - **Force contract:** contributors emit `normalized_direction × strength_parm` before atomic-add, and skip non-tips. Decouples each field's internal scale from user tuning. Documented in `tree_growth.cl` as a comment block.
 - **Fixed-point scale for force sums:** drop from `TG_DIR_SCALE=1e6` to `1e4`. At 1e6, int32 saturates at ~2140 unit-vectors — hotspot nodes near the seed can exceed this. 1e4 gives ~214k headroom with plenty of precision for force directions.
 
@@ -130,9 +129,6 @@ v' = v + 0.5*(a + a')*dt
 **Tree nodes — remove:**
 - `is_arrived`, `target_P`, `did_grow`, `new_P`
 
-**Detail — conditionally remove (pending Stage 1 perf measurement):**
-- `grid_dirty[]` and all its writes (`set_grid_dirty`, inner clear wrangle, `grow`'s atomic_xchg, `topology`'s set). Keep through Stage 1. Remove only if the measured cost of every-frame grid rebuild is within budget.
-
 **Topology propagation on spawn:**
 - child: `P` = parent.P, `v` = parent.v × `child_velocity_inherit`, `arc_since_spawn=0`, `att_*=0`, `acc_*=0`, `is_tip=1`, `is_tree_node=1`, `active=1`, `birth_time=@Time`
 - parent: `is_tip=0`, `arc_since_spawn -= step_size`, `velocity={0,0,0}` (no longer a tip → won't integrate → freeze explicitly to avoid stale v leaking into any debug viz)
@@ -144,7 +140,7 @@ grid_bounds → grid_count → prefix_sum → grid_scatter
   → attract → integrate → topology → cull → del_unactive → del_grid_attr
 ```
 
-No `grid_dirty` clear step. `grow` renamed to `integrate`. Order `integrate → topology → cull` (integrate must finish writing P before topology reads it; cull reads attractor distances to the newly-moved tree nodes).
+`grow` renamed to `integrate`. Order `integrate → topology → cull` is mandatory: integrate must finish writing P before topology reads it, and cull reads attractor distances against the newly-moved tree nodes.
 
 ## Per-Kernel Changes
 
@@ -174,7 +170,7 @@ No `grid_dirty` clear step. `grow` renamed to `integrate`. Order `integrate → 
 - `closest_node` write is preserved only if you still want it for debug/viz; can be dropped.
 
 ### `integrate` (new — replaces `grow`)
-- Bindings: `&P, &velocity, &att_ix/iy/iz, &att_count, &acc_ix/iy/iz, &arc_since_spawn, is_tree_node int read, is_tip int read`, plus `&grid_dirty int[]` detail (see Stage 1 deferral — bind only while the flag is still alive).
+- Bindings: `&P, &velocity, &att_ix/iy/iz, &att_count, &acc_ix/iy/iz, &arc_since_spawn, is_tree_node int read, is_tip int read`.
 - Parms: `damping` (float, default 2.0), `max_speed` (float, default `2 * step_size / nominal_dt`), `tropism` (float3, default {0,-1,0}), `tropism_strength` (float, default 0.0 — off by default, since default behaviour should be SCA-driven shape, not biased), `step_size` (kept as topology rhythm parm).
 - Body:
   ```
@@ -208,10 +204,6 @@ No `grid_dirty` clear step. `grow` renamed to `integrate`. Order `integrate → 
   // Reset accumulators for next frame
   @att_ix.set(0); @att_iy.set(0); @att_iz.set(0); @att_count.set(0);
   @acc_ix.set(0); @acc_iy.set(0); @acc_iz.set(0);
-
-  // Mark grid dirty (tips moved). Remove this + binding if grid_dirty is deleted post-measurement.
-  __global int* gd = (__global int*)@grid_dirty.data;
-  atomic_xchg(&gd[0], 1);
   ```
 - Invariant: single writer per node; no cross-point reads.
 - Composition math: `a = (att_sum / att_count) + Σ_i (contributor_i_dir × contributor_i_strength) + (trop_dir × trop_strength)`. Each contributor owns its strength; attract's coverage-averaging is isolated to the `att_*` slot.
@@ -221,7 +213,7 @@ No `grid_dirty` clear step. `grow` renamed to `integrate`. Order `integrate → 
 - Spawn child at `v@P` (parent's current position — tail), polyline parent→child.
 - Child attribs: `v=parent.velocity * chf("child_velocity_inherit"), arc_since_spawn=0, att_*=0, att_count=0, acc_*=0, is_tip=1, is_tree_node=1, active=1, birth_time=@Time`.
 - Parent: `i@is_tip=0; f@arc_since_spawn -= chf("step_size"); v@velocity={0,0,0};` (parent freezes — interior node, never integrates again).
-- No `did_grow` / `new_P` / `grid_dirty` writes.
+- No `did_grow` / `new_P` writes.
 
 ### `cull` (unchanged logic + dead-tip cull)
 - Existing attractor stall/kill logic unchanged.
@@ -230,12 +222,7 @@ No `grid_dirty` clear step. `grow` renamed to `integrate`. Order `integrate → 
 - New parms: `v_min_tip` (float, default 0.01), `tip_stall_frames` (int, default 20).
 
 ### `grid_count`, `grid_scatter`
-- Keep the `grid_dirty[0] < 1` early-return through Stage 1 (flag is still alive; integrate sets it dirty every frame because tips always move, so the gate is effectively always-true but stays a cheap safety net). Delete the early-return only if the Stage 1 perf measurement confirms every-frame rebuild is within budget.
 - Remove `is_arrived<1` filter (attribute gone). Replace with `is_tree_node<0.5` only. Attract searches over all tree nodes (not just arrived ones) because every tree node exists in "final" state now — no walking.
-
-### `grid_dirty` (clear wrangle) — DEFER
-### `set_grid_dirty` (outside solver) — DEFER
-Keep both through Stage 1. Delete only after the measured timing check in Stage 1 shows the every-frame grid rebuild is within budget. If the check fails, they stay — `integrate` sets the dirty flag each frame (tips always move), which makes the gate effectively always-true without surrendering the safety net.
 
 ### `set_seed` (outside solver)
 - Remove: `is_arrived=1`, `target_P=P`, `new_P=0`, `did_grow=0`, `grow_count=0`, `grow_dir_ix/iy/iz=0`.
@@ -246,7 +233,7 @@ Keep both through Stage 1. Delete only after the measured timing check in Stage 
 - Unchanged.
 
 ### `del_grid_attr`
-- Stops stripping `grid_dirty` (no longer exists). Detail attribs stripped: unchanged list (`cell_count, cell_start, cell_offset, sorted_idx, cell_size, total_cells, grid_min, grid_res`).
+- Detail attribs stripped: unchanged list (`cell_count, cell_start, cell_offset, sorted_idx, cell_size, total_cells, grid_min, grid_res`).
 
 ### `tree_growth.cl` include
 - `TG_DIR_SCALE` drop from `1000000.0f` to `10000.0f`. Add block comment documenting the **force contract** (contributors emit `normalized_dir × strength_parm`).
@@ -275,7 +262,7 @@ Keep both through Stage 1. Delete only after the measured timing check in Stage 
 - Replace `grow` snippet with `integrate` kernel (new body per spec above, with early-return on `is_tip<1`). Rename the node.
 - Rewrite `attract` to write attract-only accumulator `att_* += normalized_dir × attract_strength; att_count += 1`, skipping non-tips during the 27-cell search.
 - Rewrite `topology`: arc-length spawning, child velocity inheritance, `is_tip` maintenance, parent `velocity={0,0,0}` freeze. Remove all `did_grow` / `new_P` / `target_P` writes.
-- Keep `grid_dirty` flag through Stage 1 for perf safety: before deleting it, time frame 175 with the gate on (current behaviour — rebuild only when dirty) vs. off (rebuild every frame). If the regression is sub-ms, delete; otherwise keep the flag and just make sure `integrate` always sets it dirty (since tips always move). This postpones a potentially costly perf assumption until it's been measured.
+- Remove the `grid_dirty` mechanism entirely: delete the `set_grid_dirty` node outside the solver, the inner `grid_dirty` clear wrangle, and the gate early-return in `grid_count` / `prefix_sum` / `grid_scatter`. Grid rebuilds every frame. See [grid_dirty.md](./grid_dirty.md) for the archived recipe if it ever needs to come back.
 - Remove `is_arrived` filter in `grid_count` / `grid_scatter` (attribute gone).
 - Promote new solver parms: `damping`, `max_speed`, `attract_strength`, `child_velocity_inherit`, `tropism_strength`. Remove/retire the old `tropism_strength` if it had a different meaning.
 
@@ -285,7 +272,7 @@ Keep both through Stage 1. Delete only after the measured timing check in Stage 
 
 ### Stage 2 — Polish & cleanup
 - Dead-tip cull in `cull` kernel (velocity-based stall). Add `v_min_tip`, `tip_stall_frames` parms.
-- Delete dead attribs from `del_grid_attr` if any remain; verify `grid_dirty` and `is_arrived` don't leak via feedback.
+- Delete dead attribs from `del_grid_attr` if any remain; verify `is_arrived` doesn't leak via feedback.
 - Update `tree_growth.cl` comment block with force-contract documentation (contributors emit `normalized_dir × strength_parm`, skip non-tips, write to shared `acc_*` — attract is the only exception and owns its own `att_*` accumulator).
 - **Spin out the Integrator Survey section of this plan into `.claude/physics.md`** so it lives alongside `network.md` and `tree_growth_plan.md` as a reference doc. Link from `.claude/network.md`.
 - Update tracking copies under `d:/SPEC/BioGrowth/hou/scripts/ocl/sop/*.cl` to match live snippets.
@@ -301,9 +288,9 @@ Live code (AppData\Temp\*, current session prefixes — will change on reboot):
 - `46_attract_kernelcode.cl` — force contributor
 - `47_grow_kernelcode.cl` → rename to `integrate` — full rewrite
 - `40_cull_kernelcode.cl` — add dead-tip cull
-- `37_grid_count_kernelcode.cl`, `39_grid_scatter_kernelcode.cl`, `38_prefix_sum_snippet.vfl` — drop is_arrived filter in Stage 1; grid_dirty guards stay until the Stage 1 perf measurement clears removal
-- `48_grid_dirty_snippet.vfl` — **keep through Stage 1; delete only if the measured timing check confirms it's safe**
-- `61_set_grid_dirty_snippet.vfl` (outside solver) — **same: keep through Stage 1, delete pending perf measurement**
+- `37_grid_count_kernelcode.cl`, `39_grid_scatter_kernelcode.cl`, `38_prefix_sum_snippet.vfl` — drop is_arrived filter and the `grid_dirty` early-return
+- `48_grid_dirty_snippet.vfl` — **delete the node** (see [grid_dirty.md](./grid_dirty.md))
+- `61_set_grid_dirty_snippet.vfl` (outside solver) — **delete the node**
 
 Real files:
 - `d:/SPEC/BioGrowth/hou/scripts/ocl/include/tree_growth.cl` — drop `TG_DIR_SCALE` to 1e4, add force-contract doc comment
@@ -331,7 +318,7 @@ End-to-end on the sim timeline:
 6. **Attract tip-only fallback** — place an attractor whose overall-closest tree node is an interior segment but which has a tip somewhere else in its perception_radius: pull must go to that tip, not the segment. Confirms the skip-non-tips rule works and the interior segment does NOT drift under attract. Conversely: attractor with no tip in range → no contribution, attractor sits idle until a tip enters.
 7. **Attractor-less region** — tip entering a volume with no attractors: should damp to stop within `tip_stall_frames`, then cull.
 8. **Tropism biases tips only** — set `tropism_strength=2`, default direction `{0,-1,0}`: all tips bend downward as they grow; existing interior segments stay exactly where they were spawned (visible as a dataset-diff against a `tropism_strength=0` cook — interior point positions should match bit-for-bit).
-9. **Perf** — compare ms/frame at frame 175 vs `feature/vdb-constraints` baseline (~300ms). If `grid_dirty` flag is kept, cost should be flat; if removed, confirm the every-frame rebuild is within budget. Attract kernel cost is essentially unchanged (same 27-cell search, same single-winner atomic-add pattern; only change is the skip-non-tips filter inside the loop).
+9. **Perf** — compare ms/frame at frame 175 vs `feature/vdb-constraints` baseline (~300ms). Grid is now rebuilt every frame (was gated by `grid_dirty`); expect a small regression, should stay sub-ms at our scale. Attract kernel cost is essentially unchanged (same 27-cell search, same single-winner atomic-add pattern; only change is the skip-non-tips filter inside the loop).
 
 ## Future Extensions (out of scope for this plan)
 
