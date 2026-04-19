@@ -58,14 +58,11 @@ Indexing: 0-based throughout this doc (matches Houdini's native convention — `
               |                                    |                        |
        [OpenCL: attract]                           |                        |
               |                                    |                        |
-       [OpenCL: avoid]  ←──── input 1 ─────────┤                        |
-              |                                    |                        |
-       (future soft contributors wire input 1 here — surface, density, photo)
+       (future soft contributors — surface / density / photo —              |
+        wire input 1 to the constraints bus, write into acc_*)              |
               |                                                             |
-       [OpenCL: integrate]                                                  |
-              |                                                             |
-       [OpenCL: collision]  ←──────── input 1 ──────────────────────────
-              |
+       [OpenCL: integrate]  ←──────── input 1 ──────────────────────────────
+              |           (fused: acc_* sum + avoid + Euler + collision)
        [OpenCL: cull]
               |
        [Attribute Wrangle: topology]
@@ -79,7 +76,7 @@ Indexing: 0-based throughout this doc (matches Houdini's native convention — `
              OUT
 ```
 
-Order note: `integrate → collision → cull → topology`. Integrate must finish writing `P`/`velocity` before `collision` resolves surface penetration. Cull reads post-resolve `P` for attractor distances. Topology runs last so interior-branch reads of `att_*` happen after integrate (which only resets `att_*` for tips — interior accumulators survive).
+Order note: `attract → [soft contributors] → integrate → cull → topology`. Avoid and collision are no longer separate nodes — they're inlined inside `integrate` (see below). Any external soft contributor still sits between `attract` and `integrate` and writes its force into `acc_*`; `integrate` decodes `acc_*` once at the top of its kernel.
 
 **Four solver inputs (0-based, matches Houdini).**
 - **Input 0** — seed (one-shot, frame-1).
@@ -114,41 +111,53 @@ Runs over every point. Skips non-attractors / inactive attractors. For each acti
 
 Attract owns the `att_*` accumulator exclusively. Writes to interior nodes are how classical SCA branching works: the interior node's `att_count` triggers `topology`'s interior-branching path (see below), which spawns a new side-tip at the interior position.
 
-### VDB contributor chain (OpenCL @KERNEL)
-Two classes of VDB nodes, distinguished by when they run and what they write:
+### VDB contributor pattern
 
-**Soft contributors (pre-integrate, write `acc_*`).** Between `attract` and `integrate`. Inputs: Input 0 = main geometry (work-item count), Input 1 = constraints bus (solver Input 2 via `import_constraints` Object Merge). Binding: `#bind vdb <name> float input=1 read` (scalar) or `float3` (vector). Sampling: `@<name>.worldSample(P)` / `@<name>.worldGradient(P)` (cnanovdb-backed). Force contract: skip non-tips → compute `normalized_dir × <name>_strength × optional_weight` → `bg_atomic_add_dir` into `acc_*`. Order is commutative.
+**Soft contributors (future `surface` / `density` / `photo`).** Separate OCL nodes between `attract` and `integrate`. Inputs: Input 0 = main geometry (work-item count), Input 1 = constraints bus (solver Input 2 via `import_constraints` Object Merge). Binding: `#bind vdb <name> float input=1 read` (scalar) or `float3` (vector). Sampling: `@<name>.worldSample(P)` / `@<name>.worldGradient(P)` (cnanovdb-backed). Force contract: skip non-tips → compute `normalized_dir × <name>_strength × optional_weight` → `bg_atomic_add_dir` into `acc_*`. Order commutative.
 
-**Hard resolver (post-integrate, edits `P`/`velocity`/`arc_since_spawn`).** Between `integrate` and `cull`. Input 0 = main geometry, Input 1 = collision bus (solver Input 3 via `import_collision` Object Merge). Not a force contributor — reads post-integrate `P`, snaps it back along the outward normal if penetrated, applies velocity response.
+**Wall handling (`avoid` + `collision`) is fused into `integrate`.** Both read the same `collision_sdf` and form a single "wall" subsystem; separating them cost 3× kernel dispatches and 3× full-point filter with no architectural benefit. The fused kernel's stages 2 (avoid) and 4 (collision) do the work — see the integrate section. Only the `integrate` node needs Input 1 wired to the collision bus (solver Input 3).
 
-**Live nodes:**
+### integrate (OpenCL @KERNEL) — fused tip physics
+Runs over every point. Early return on `is_tree_node < 0.5` OR `is_tip < 0.5`. **Interior nodes never move.** Inputs: Input 0 = main geometry, Input 1 = collision bus (solver Input 3 via `import_collision` Object Merge).
 
-**avoid** (soft, pre-integrate). Reads `collision_sdf` from the collision bus (same SDF the hard resolver uses — soft-anticipates what collision will enforce) plus `avoid_weight` for per-region shaping. When `sdf < avoid_range` AND `dot(velocity, n) < 0` (tip moving into surface): emits force along `normalize(reflect(velocity, n))` scaled by `avoid_strength × (1 - smoothstep(0, avoid_range, sdf)) × sample(avoid_weight)`. Reflecting velocity (rather than pushing along the raw normal) steers head-on approaches backward but oblique approaches *along* the wall — natural deflection vs. dead-stop. **Note:** binds `input=1` but the Object Merge feeding Input 1 on this node pulls solver Input 3 (collision bus) — that's deliberate; avoid and collision read the same physical SDF.
+Five stages per tip, all register-local on `v` / `P_new` / `a`:
 
-**collision** (hard, post-integrate). Binds `collision_sdf` + `response_type` from the collision bus. When `sdf < surface_band`: snap `P` outward along `normalize(grad_sdf)` by `(surface_band - sdf)`, subtract that push from `arc_since_spawn` (teleported distance isn't traveled), then dispatch on `response_type` sampled at the snap point:
-- `0` none — position snap only (physics continues along the wall via next-frame `avoid`).
-- `1` stop — zero velocity.
-- `2` slide — remove normal component, scale tangent by `(1 - friction)`.
-- `3` rebound — reflect velocity across the normal, scale by `restitution`.
-Parms: `surface_band`, `friction`, `restitution`. Multi-collider: union SDFs via VDB Combine upstream; author `response_type` as a voxelized int-map (0/1/2/3) keyed by collider.
+**1. External force contributors.**
+- `att_force = bg_decode_dir(att_*) / att_count` (averaged) when `att_count > 0`.
+- `shared_force = bg_decode_dir(acc_*)` (raw sum — future `surface` / `density` / `photo` contributors).
+- `tropism_force = bg_safe_normalize(tropism) × tropism_strength`.
+- `a = att_force + shared_force + tropism_force`.
 
-### integrate (OpenCL @KERNEL) — replaces the old `grow`
-Runs over every point. Early return on `is_tree_node < 0.5` OR `is_tip < 0.5`. **Interior nodes never move.**
+**2. Inline `avoid` (soft SDF-anticipation).**
+Sample `sdf = collision_sdf.worldSample(P)`. If `sdf < avoid_range`:
+- `n = normalize(grad_sdf)`, `vn = dot(v, n)`.
+- If `vn < 0` (tip moving into surface): `r = v - 2·vn·n` (reflection); `dir = normalize(r)`; `falloff = 1 - smoothstep(0, avoid_range, sdf)`; `a += dir × avoid_strength × falloff × sample(avoid_weight)`.
+- Reflecting velocity (rather than the raw normal) bends motion *along* the wall on oblique approach; head-on = full reversal; grazing = near no-op.
 
-Sums three force sources:
-- `att_force = bg_decode_dir(att_*) / att_count` (averaged) when `att_count > 0`
-- `shared_force = bg_decode_dir(acc_*)` (raw sum, from shared contributors — tropism and future VDB chain)
-- `tropism_force = bg_safe_normalize(tropism) × tropism_strength`
-
-Semi-implicit Euler with damping and velocity clamp:
+**3. Semi-implicit Euler.**
 ```
-v' = (v + a*dt) * max(0, 1 - damping*dt)
-if |v'| > max_speed: v' *= max_speed / |v'|
-P' = P + v'*dt
-arc_since_spawn += |v'*dt|
+v' = (v + a·dt) * max(0, 1 - damping·dt)
+|v'| clamped to max_speed
+P_new = P + v'·dt
+arc  += |v'·dt|
 ```
 
-Resets `att_*`, `att_count`, `acc_*` to 0.
+**4. Inline `collision` (hard post-step resolve).**
+Sample `sdf_new = collision_sdf.worldSample(P_new)`. If `sdf_new < surface_band`:
+- `n = normalize(grad_sdf_new)`, `push = surface_band - sdf_new`.
+- Snap: `P_new += n × push`; `arc -= push` (teleport isn't traveled distance).
+- Dispatch `response_type = round(sample(response_type, P_new))`:
+  - `0` none — position snap only.
+  - `1` stop — `v = 0`.
+  - `2` slide — `v = (v - vn·n) × (1 - friction)`.
+  - `3` rebound — `v = (v - 2·vn·n) × restitution`.
+- Velocity response is gated on `vn < 0` (only modify if tip was moving into the surface).
+
+**5. Writeback + reset.** Commit `P_new`, `v`, `arc` to point attributes. Zero `att_*`, `att_count`, `acc_*` for the next frame.
+
+**Parms on the integrate node:** `damping`, `max_speed`, `tropism` (float3), `tropism_strength`, `avoid_strength`, `avoid_range`, `surface_band`, `friction`, `restitution`.
+
+**Why fused.** As separate `avoid` / `integrate` / `collision` nodes the chain paid 3× kernel dispatches, 3× full-point filter pass (`is_tree_node` + `is_tip`), and `avoid` wrote its force into `acc_*` via int fixed-point atomics only to be decoded one node later by `integrate`. Fused: one dispatch, one filter, `v` / `P` live in registers from stage 1 through stage 5, one SDF sample pre-step + one post-step (both unavoidable — P moves between them). External soft contributors keep the `acc_*` plugin pattern for general extensibility; only avoid+collision are hardwired because they're a single wall-handling subsystem that always moves together.
 
 ### topology (Attribute Wrangle, point) — two spawn paths
 Outer filter: `is_tree_node == 1`. Two independent paths:

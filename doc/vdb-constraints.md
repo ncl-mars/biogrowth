@@ -17,9 +17,11 @@ Violating (1) wastes writes; violating (2) produces magnitude blow-up near stron
 
 ### 1. Avoid + Collision — *soft anticipation + hard resolver on one SDF*
 
-Surface behaviour is split across two nodes with different responsibilities, reading the same `collision_sdf`:
+**Fused into `integrate` (2026-04-19).** Originally built as two separate OCL nodes (`avoid` pre-integrate writing to `acc_*`, `collision` post-integrate editing P/v), they were merged into the integrator as stages 2 and 4 of its kernel. Reason: they share `collision_sdf`, form a single "wall handling" subsystem, and separating them cost 3× dispatches + 3× full-point filter + an int-atomic encode/decode roundtrip for avoid's force. The sections below describe the behaviour — see [network.md](./network.md#integrate-opencl-kernel--fused-tip-physics) for the fused kernel layout.
 
-**1a. `avoid`** (soft, pre-integrate, writes `acc_*`).
+Surface behaviour has two phases reading the same `collision_sdf`:
+
+**1a. Avoid (soft, inline stage 2 of integrate, contributes to `a`).**
 **Inputs:** `collision_sdf` + `avoid_weight` from the **collision bus** (solver Input 3).
 **Kernel:** for each tip, if `sdf < avoid_range` AND the tip is moving into the surface (`dot(velocity, n) < 0`):
 ```
@@ -35,7 +37,7 @@ acc_*  += dir × scale
 **Why reflect velocity instead of pushing along the normal:** a pure normal push drives head-on tips straight back (counterproductive — just stops growth) and over-pushes grazing tips. The velocity-reflection direction bends motion naturally along the wall: head-on → full reversal; oblique → smooth deflection; grazing → nearly no change. Mirrors the geometry of the hard `collision` rebound but applied as a soft force over a wider band.
 **Why this exists alongside hard collision:** a force field can't *guarantee* non-penetration — a fast tip on a low `avoid_strength` will still punch through. `avoid` gives smooth anticipatory curving; `collision` is the authoritative last-word resolver for whatever the soft force didn't catch.
 
-**1b. `collision`** (hard, post-integrate, edits `P` / `velocity` / `arc_since_spawn`).
+**1b. Collision (hard, inline stage 4 of integrate, edits `P_new` / `v` / `arc`).**
 **Inputs:** `collision_sdf` + `response_type` from the collision bus.
 **Kernel:** if `sdf < surface_band`:
 ```
@@ -102,9 +104,9 @@ acc_* += dir × photo_strength
 ### Node placement
 Inside solver:
 ```
-... → attract → [avoid] → [surface] → [density] → [photo] → integrate → [collision] → cull → ...
+... → attract → [surface] → [density] → [photo] → integrate → cull → ...
 ```
-Soft contributors (pre-integrate, writing `acc_*`) are commutative — visual ordering is clarity only. The hard `collision` resolver runs after `integrate` because it directly edits `P`/`velocity`, which would corrupt soft samples if interleaved.
+Avoid + collision are fused inside `integrate` (stages 2 and 4 of its kernel) and are no longer separate nodes. General soft contributors (`surface` / `density` / `photo`) remain pluggable nodes between `attract` and `integrate`, writing into `acc_*` commutatively.
 
 ### Input routing
 Three solver inputs:
@@ -114,7 +116,7 @@ Solver inputs are 0-based (matches Houdini):
 - **Input 2** — constraints bus (soft force VDBs). Imported inside the solver via `import_constraints` Object Merge (`opinputpath("../", 2)`).
 - **Input 3** — collision bus (`collision_sdf` + `response_type` + `avoid_weight`). Imported via `import_collision` Object Merge (`opinputpath("../", 3)`).
 
-VDB buses never enter sim feedback — they're read-only secondary inputs, matching DOP FLIP/MPM conventions. `avoid` binds the collision bus (not the constraints bus) because it reads the same physical SDF as `collision`.
+VDB buses never enter sim feedback — they're read-only secondary inputs, matching DOP FLIP/MPM conventions. The fused `integrate` node binds the collision bus (Input 3) directly because it hosts both the avoid (stage 2) and collision (stage 4) inline logic.
 
 ### Performance
 - One VDB sample per tip per contributor (maybe +6 for central-diff gradient) — cheap vs. attract's 27-cell search.
@@ -126,10 +128,10 @@ VDB buses never enter sim feedback — they're read-only secondary inputs, match
 - `biogrowth_vdb_probe.cl` no-op contributor proved the chain end-to-end.
 - Confirmed `#bind vdb` (not `#bind volume`); `worldSample` / `worldGradient` work.
 
-### Stage 1 — avoid + collision ✅ landed 2026-04-19
-- **`avoid`** (soft, pre-integrate): SDF-anticipation repulsion with `avoid_weight` per-region shaping. Parms `avoid_strength`, `avoid_range`.
-- **`collision`** (hard, post-integrate): position snap on `sdf < surface_band`, `arc_since_spawn` correction, velocity response dispatched by `response_type` VDB (0 none / 1 stop / 2 slide / 3 rebound). Parms `surface_band`, `friction`, `restitution`.
-- Both read `collision_sdf` from solver Input 3 (collision bus).
+### Stage 1 — avoid + collision ✅ landed 2026-04-19 (fused into integrate)
+- Initially shipped as two separate OCL nodes; same-day refactor fused both into the `integrate` kernel as stages 2 (avoid, soft) and 4 (collision, hard). See [network.md](./network.md#integrate-opencl-kernel--fused-tip-physics).
+- Parms on the integrate node: `avoid_strength`, `avoid_range`, `surface_band`, `friction`, `restitution`.
+- `integrate` node binds the collision bus (solver Input 3) on its Input 1 for `collision_sdf`, `avoid_weight`, `response_type`.
 - Verify: tips curve around sphere; never end frame with `sdf < 0`; slide along a plane.
 
 ### Stage 2 — surface-project
