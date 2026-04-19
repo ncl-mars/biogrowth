@@ -65,10 +65,10 @@ Spun out to [physics.md](./physics.md) — full candidate comparison, decision r
 
 ```
 grid_bounds → grid_count → prefix_sum → grid_scatter
-  → attract → integrate → topology → cull → del_unactive → del_grid_attr
+  → attract → integrate → cull → topology → del_unactive → del_grid_attr
 ```
 
-`grow` renamed to `integrate`. Order `integrate → topology → cull` is mandatory: integrate must finish writing P before topology reads it, and cull reads attractor distances against the newly-moved tree nodes.
+`grow` renamed to `integrate`. Order `integrate → cull → topology`: integrate must finish writing P before cull reads it for attractor-distance checks. Topology runs last so its interior-branching path reads the accumulated `att_*` on interior nodes before anything else stomps them — integrate only resets `att_*` for tips (early-returns on interior), so interior accumulators survive into topology.
 
 ## Per-Kernel Changes
 

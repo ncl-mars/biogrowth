@@ -60,9 +60,9 @@ Single geometry stream inside the solver — tree nodes and attractors stay merg
               |
        [OpenCL: integrate]                <-- renamed from grow
               |
-       [Attribute Wrangle: topology]
-              |
        [OpenCL: cull]
+              |
+       [Attribute Wrangle: topology]
               |
        [Group Expression: del_unactive1]   group "del" = @active==0
               |
@@ -73,7 +73,7 @@ Single geometry stream inside the solver — tree nodes and attractors stay merg
              OUT
 ```
 
-Order note: `integrate → topology → cull` is deliberate. Integrate must finish writing `P` before topology reads positions for spawning; cull reads attractor distances against the newly-moved tips.
+Order note: `integrate → cull → topology`. Integrate must finish writing `P` before cull reads it for attractor distances. Topology runs last so interior-branch reads of `att_*` happen after integrate (which only resets `att_*` for tips — interior accumulators survive). Swapping `cull ↔ topology` would also work; the live order (cull before topology) means cull sees pre-spawn state, which is fine because new children spawn at parent's `P` and aren't in the pre-built grid anyway.
 
 ### merge_new_attractors
 Combines prev-frame geometry (tree nodes + surviving attractors) with the Input 2 attractor set. Only merges on frame 1 via Switch-If (`$SF == 1`) outside the solver.
