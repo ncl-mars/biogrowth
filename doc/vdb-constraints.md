@@ -15,15 +15,15 @@ Violating (1) wastes writes; violating (2) produces magnitude blow-up near stron
 
 ## Contributors
 
-### 1. Obstacle SDF — *repulsion*
-**Input:** signed distance VDB (`obstacle_sdf`, float). Negative inside, positive outside.
-**Kernel:** for each tip, sample SDF value + gradient at `P`. If `sdf < obstacle_range`, emit outward force:
+### 1. Collision SDF — *repulsion*
+**Input:** signed distance VDB (`collision_sdf`, float). Negative inside, positive outside.
+**Kernel:** for each tip, sample SDF value + gradient at `P`. If `sdf < collision_range`, emit outward force:
 ```
-dir    = normalize(grad_sdf)            // outward
-weight = smoothstep(obstacle_range, 0, sdf)  // 1 at surface, 0 at range
-acc_* += dir × obstacle_strength × weight
+dir    = normalize(grad_sdf)                        // outward
+weight = 1 - smoothstep(0, collision_range, sdf)    // 1 at surface, 0 at range
+acc_* += dir × collision_strength × weight
 ```
-**Parms:** `obstacle_strength` (float), `obstacle_range` (float — distance at which repulsion begins).
+**Parms:** `collision_strength` (float), `collision_range` (float — distance at which repulsion begins).
 **Why first:** single VDB, simple force, easiest to verify visually (tips should curve around a sphere).
 
 ### 2. Surface-project — *attract to isosurface*
@@ -36,7 +36,7 @@ weight = smoothstep(surface_range, 0, |delta|)
 acc_* += dir × surface_strength × weight
 ```
 **Parms:** `surface_strength`, `surface_range`, `target_iso` (float, default 0).
-**Use:** grow on/near a rock face. Can be combined with obstacle (same SDF, surface_range ≪ obstacle_range) to make "grow near, don't penetrate."
+**Use:** grow on/near a rock face. Can be combined with collision (same SDF, surface_range ≪ collision_range) to make "grow near, don't penetrate."
 
 ### 3. Density follow — *up-gradient steering*
 **Input:** scalar density VDB (`density`, float).
@@ -69,7 +69,7 @@ Houdini binds volumes with `#bind volume name float[3] read`. Sampling with `vdb
 ### Node placement
 Inside solver, insert contributors between `attract` and `integrate`:
 ```
-... → attract → [obstacle] → [surface] → [density] → [photo] → integrate → ...
+... → attract → [collision] → [surface] → [density] → [photo] → integrate → ...
 ```
 Order is commutative; visual ordering is for clarity only. Each node has its own strength parm so any contributor can be zeroed to disable.
 
@@ -78,7 +78,7 @@ VDBs enter the solver via additional inputs (Input 3+) or `Object Merge` from ou
 
 ### Performance
 - One VDB sample per tip per contributor (maybe +6 for central-diff gradient) — cheap vs. attract's 27-cell search.
-- Gradient cost is the main concern; reuse gradient across co-located contributors (obstacle + surface share SDF grad) if profiling warrants.
+- Gradient cost is the main concern; reuse gradient across co-located contributors (collision + surface share SDF grad) if profiling warrants.
 
 ## Staging
 
@@ -86,15 +86,15 @@ VDBs enter the solver via additional inputs (Input 3+) or `Object Merge` from ou
 - Add a `vdb_sample` helper to `biogrowth.cl` (or a new `vdb.cl` include) wrapping `#bind volume` access patterns and the central-diff gradient. Document the force-contract reminder at the top.
 - Verify a trivial "no-op contributor" node compiles and runs in the solver chain (reads a VDB, atomic-adds zero into `acc_*`). Proves routing works.
 
-### Stage 1 — obstacle
-- Build `obstacle` OCL node. Single sphere SDF test.
-- Promote `obstacle_strength` + `obstacle_range` as solver spare parms.
+### Stage 1 — collision
+- Build `collision` OCL node. Single sphere SDF test.
+- Promote `collision_strength` + `collision_range` as solver spare parms.
 - Verify: tips curve around sphere; no tip's `P` ends up inside the SDF (except transiently during a high-step frame).
 
 ### Stage 2 — surface-project
 - Build `surface` OCL node reusing the SDF input.
 - Verify: tips stick to a plane's surface.
-- Combined test: sphere obstacle + plane surface — tips grow along the plane, route around sphere.
+- Combined test: sphere collision + plane surface — tips grow along the plane, route around sphere.
 
 ### Stage 3 — density follow
 - Build `density` OCL node. Gaussian blob scalar field test.
@@ -114,7 +114,7 @@ VDBs enter the solver via additional inputs (Input 3+) or `Object Merge` from ou
 Mentioned for continuity, not built here:
 - **Taper radius per node** — per-node float attribute driven by depth/age, consumed by the downstream Sweep SOP to give each polyline a thickness profile.
 - **Sweep meshing** — outside the solver, turns polylines into tubes. Material/render setup downstream.
-- **Self-collision via Sweep-proxy VDB** — feedback loop: every N frames, voxelize the swept tubes into an "occupied" VDB and feed it back in as an extra obstacle. Prevents branches from crossing each other at scale.
+- **Self-collision via Sweep-proxy VDB** — feedback loop: every N frames, voxelize the swept tubes into an "occupied" VDB and feed it back in as an extra collision SDF. Prevents branches from crossing each other at scale.
 
 ## Open questions
 

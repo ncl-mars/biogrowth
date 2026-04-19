@@ -44,22 +44,24 @@ Single geometry stream inside the solver — tree nodes and attractors stay merg
 [Prev_Frame]     [Object Merge: attractors]   opinputpath("../", 1)
       \                  /
        \                /
-       [Merge: merge_new_attractors]
-              |
-       [Attribute Wrangle: grid_bounds]
-              |
-       [OpenCL: grid_count]
-              |
-       [Attribute Wrangle: prefix_sum]
-              |
-       [OpenCL: grid_scatter]
-              |
-       [OpenCL: attract]
-              |
-       [OpenCL: integrate]                <-- renamed from grow
-              |
-       [OpenCL: cull]
-              |
+       [Merge: merge_new_attractors]                  [Object Merge: import_vdbs]
+              |                                          opinputpath("../", 2)
+       [Attribute Wrangle: grid_bounds]                         |
+              |                                                 |
+       [OpenCL: grid_count]                                     |
+              |                                                 |
+       [Attribute Wrangle: prefix_sum]                  (VDB bus — read-only)
+              |                                                 |
+       [OpenCL: grid_scatter]                                   |
+              |                                                 |
+       [OpenCL: attract]                                        |
+              |                                                 |
+       [OpenCL: vdb_collision]  ←──────── input 1 ───────────────
+              |                                                 |
+       [OpenCL: integrate]                                      |
+              |                                                 :
+       [OpenCL: cull]                                   (future contributors
+              |                                         also wire input 1 here)
        [Attribute Wrangle: topology]
               |
        [Group Expression: del_unactive1]   group "del" = @active==0
@@ -97,6 +99,19 @@ Runs over every point. Skips non-attractors / inactive attractors. For each acti
 - If winner found: direction = `normalize(attractor_pos - node_pos) × attract_strength`, atomic-add into the winner's `att_ix/iy/iz`, `atomic_inc(att_count[winner])`.
 
 Attract owns the `att_*` accumulator exclusively. Writes to interior nodes are how classical SCA branching works: the interior node's `att_count` triggers `topology`'s interior-branching path (see below), which spawns a new side-tip at the interior position.
+
+### VDB contributor chain (OpenCL @KERNEL) — reads VDB bus, writes `acc_*`
+Each VDB constraint is its own OCL node between `attract` and `integrate`. Two inputs per node:
+- Input 0: main geometry stream (tree nodes + attractors; defines work-item count).
+- Input 1: VDB bus (read-only, imported from solver Input 3 via `import_vdbs` Object Merge).
+
+Binding: `#bind vdb <name> float input=1 read` (scalar) or `float3` (vector). Not `#bind volume` — that's for native Houdini volumes.
+Sampling: `@<name>.worldSample(P)` and `@<name>.worldGradient(P)` (native, cnanovdb-backed).
+Force contract: skip non-tips → compute `normalized_dir × <name>_strength × optional_weight` → `bg_atomic_add_dir` into `acc_*`. Order in the chain is commutative.
+
+**Live contributors:**
+
+**vdb_collision** — SDF repulsion. Samples `collision_sdf`; when `sdf < collision_range`, pushes outward along `grad_sdf` weighted by `1 - smoothstep(0, collision_range, sdf)`. Parms: `collision_strength`, `collision_range`.
 
 ### integrate (OpenCL @KERNEL) — replaces the old `grow`
 Runs over every point. Early return on `is_tree_node < 0.5` OR `is_tip < 0.5`. **Interior nodes never move.**

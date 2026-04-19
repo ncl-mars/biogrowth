@@ -3,13 +3,8 @@
 
 // ---------------------------------------------------------------------------
 // Safe normalize
+// could be a ternary op such as (len > 1e-6f) ? v / len : 0
 // ---------------------------------------------------------------------------
-
-// inline float3 bg_safe_normalize(float3 v) {
-//     float len = length(v);
-//     return (len > 1e-6f) ? v / len : (float3)(0.0f, 0.0f, 0.0f);
-// }
-
 inline float3 bg_safe_normalize(float3 v) {
     return v * rsqrt(dot(v, v) + 1e-12f);
 }
