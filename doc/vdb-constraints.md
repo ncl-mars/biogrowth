@@ -15,16 +15,22 @@ Violating (1) wastes writes; violating (2) produces magnitude blow-up near stron
 
 ## Contributors
 
-### 1. Collision SDF — *repulsion*
-**Input:** signed distance VDB (`collision_sdf`, float). Negative inside, positive outside.
-**Kernel:** for each tip, sample SDF value + gradient at `P`. If `sdf < collision_range`, emit outward force:
+### 1. Collision SDF — *repulsion with per-region strength*
+**Inputs:** two scalar VDBs on the bus, `collision_sdf` (negative inside, positive outside) and `collision_weight` (per-region strength modulation).
+**Kernel:** for each tip, sample SDF value + gradient at `P`. If `sdf < collision_range`, emit outward force modulated by the sampled weight:
 ```
-dir    = normalize(grad_sdf)                        // outward
-weight = 1 - smoothstep(0, collision_range, sdf)    // 1 at surface, 0 at range
-acc_* += dir × collision_strength × weight
+dir     = normalize(grad_sdf)                       // outward
+falloff = 1 - smoothstep(0, collision_range, sdf)   // 1 at surface, 0 at range
+scale   = collision_strength × falloff × sample(collision_weight)
+acc_*  += dir × scale
 ```
 **Parms:** `collision_strength` (float), `collision_range` (float — distance at which repulsion begins).
-**Why first:** single VDB, simple force, easiest to verify visually (tips should curve around a sphere).
+
+**Upstream authoring (unified-SDF pattern):** multiple logical colliders combine *outside* the solver into two VDBs. No DOP wrapping, no kernel duplication, unbounded collider count:
+- `collision_sdf` = VDB Combine (min / union) of every collider SDF.
+- `collision_weight` = scalar VDB covering the same domain. Uniform response: constant 1. Per-region variation: paint, voronoi-key by collider id, noise, keyframe animation. Fast to compute upstream (OCL-friendly) and bakable.
+
+**Why first:** single-contributor, easy to verify (tips should curve around a sphere). Unified-SDF pattern also generalizes cleanly: the same two-VDB bus can host Phase 3 self-collision by compositing the swept-tubes proxy SDF into `collision_sdf` upstream.
 
 ### 2. Surface-project — *attract to isosurface*
 **Input:** SDF VDB (reuse or separate — parm-bound).

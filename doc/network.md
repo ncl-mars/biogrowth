@@ -111,7 +111,7 @@ Force contract: skip non-tips → compute `normalized_dir × <name>_strength × 
 
 **Live contributors:**
 
-**vdb_collision** — SDF repulsion. Samples `collision_sdf`; when `sdf < collision_range`, pushes outward along `grad_sdf` weighted by `1 - smoothstep(0, collision_range, sdf)`. Parms: `collision_strength`, `collision_range`.
+**vdb_collision** — SDF repulsion with per-region strength. Binds two VDBs from the bus: `collision_sdf` (unified SDF — union all colliders upstream via VDB Combine) and `collision_weight` (scalar modulation field — constant 1 for uniform response, painted/keyed for variable). When `sdf < collision_range`, pushes outward along `grad_sdf` with scale `collision_strength × (1 - smoothstep(0, collision_range, sdf)) × sample(collision_weight)`. Parms: `collision_strength`, `collision_range`. N colliders → 1 kernel (no DOP wrapping).
 
 ### integrate (OpenCL @KERNEL) — replaces the old `grow`
 Runs over every point. Early return on `is_tree_node < 0.5` OR `is_tip < 0.5`. **Interior nodes never move.**
