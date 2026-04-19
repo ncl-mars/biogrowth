@@ -100,3 +100,64 @@ If you need it back:
 - Physics refactor plan: [biogrowth-plan.md](./biogrowth-plan.md)
 - Live network documentation: [network.md](./network.md)
 - The original motivation traced back to observed frame times where non-dirty frames (no growth events) were measurably cheaper than dirty frames; under the pre-physics model, entire frames could pass with no tips arriving or spawning, especially late in a sim as most tips were culled.
+
+---
+
+# 2. Attractor stall-kill — cull orphans that tips can't reach
+
+**Status:** removed 2026-04-19 on `feature/vdb-constraints`.
+**Last present:** immediately before this commit (same branch).
+
+Preserved in case Phase 2 VDB obstacle constraints cause meaningful "trapped attractor" accumulation (tips deflected around obstacles, never reaching attractors behind them).
+
+---
+
+## What it was
+
+A secondary kill path in `cull` (in addition to `kill_radius`): increment `stall_count` each frame the attractor's closest tree-node distance failed to decrease; when `stall_count >= stall_frames`, kill the attractor.
+
+Three per-attractor attributes and one solver parm:
+- `f@closest_dist` — latest min distance to any tree-node in the 27-cell search.
+- `f@prev_closest_dist` — value from the previous frame.
+- `i@stall_count` — consecutive frames without progress.
+- `ch("stall_frames")` (int, default 10) — threshold.
+
+Initialized in `set_attractor`: `closest_dist = prev_closest_dist = 1e38; stall_count = 0`.
+
+## Why it was added (and why it became obsolete)
+
+**Added** with the direct-step model to prevent static/quasi-static tips from endlessly adding children frame after frame — `stall_frames` shut down the growth front in regions tips had stopped advancing.
+
+**Obsolete** because the physics refactor added `arc_since_spawn` to `topology`: children spawn only when a tip has traveled `step_size` of arc length. Static or near-static tips no longer spawn, which removes the original rationale.
+
+## Why it was removed
+
+- No longer load-bearing — `arc_since_spawn` handles the "no spawn while static" concern at the source.
+- The secondary role (killing orphan attractors tips can't reach) is cheap to leave alive: orphans just sit in the grid; `attract` early-returns for them.
+- Saves three attribs across every attractor (potentially millions in the 5–10M scatter target).
+- Saves the bookkeeping cost per cull pass (distance track, prev-comparison, counter, threshold test).
+- Simplifies cull to a single concern: `kill_radius` proximity.
+
+## When to consider re-adding
+
+- **VDB obstacle constraints trap attractors.** If Phase 2 contributors cause tips to deflect around obstacles and never reach attractors behind them, orphans accumulate in the grid and bloat `total_cells` / `grid_res`. Stall would progressively cull them and shrink the grid.
+- **Sparse attractor regime.** 5M+ attractors scattered in a volume where the tree only fills a corner — orphan fraction high, grid bbox wasteful, stall is the natural cleanup.
+- **Alternative before re-adding:** periodic GC (every N frames, kill attractors with `att_count == 0` for > M consecutive frames) — cheaper per-frame than continuous stall tracking.
+
+## Recipe to reintroduce
+
+1. **Attribs.** In `set_attractor` add `f@closest_dist = 1e38; f@prev_closest_dist = 1e38; i@stall_count = 0;`.
+2. **Cull bindings.** Add `&closest_dist float`, `&prev_closest_dist float`, `&stall_count int` to `biogrowth_cull.cl`; add `#bind parm stall_frames int val=10`.
+3. **Cull logic.** Inside the 27-cell search, track `best_d2 = min(best_d2, d2)` alongside the existing `kill_radius` early-return. After the search:
+   ```cl
+   if (best_d2 < FLT_MAX) {
+       float cdist = sqrt(best_d2);
+       @closest_dist.set(cdist);
+       if (cdist >= @prev_closest_dist) @stall_count.set(@stall_count + 1);
+       else                              @stall_count.set(0);
+       if (@stall_count >= @stall_frames) @active.set(0);
+       @prev_closest_dist.set(cdist);
+   }
+   ```
+4. **Empty-neighborhood guard.** The `if (best_d2 < FLT_MAX)` test is important — without it, attractors with no tree-nodes in their 27 cells would tick `stall_count` against a stale `prev_closest_dist` of `1e38`, never progressing. Guard was the fix for a bug landed in `bf1d2b3`.
+5. **Solver parm.** Promote `stall_frames` to a solver spare parm.

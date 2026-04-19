@@ -34,9 +34,7 @@ Single geometry stream inside the solver — tree nodes and attractors stay merg
                [attractors_rest]  [tree_nodes]
 ```
 
-**Note on `switchif1` (frame-1 attractor gate).** Temporary bootstrap. The pipeline already supports streaming attractors via `merge_new_attractors` — each frame, Input 2 of the solver is merged in, so in principle new attractors can appear on any frame. The switchif currently clamps this to `$SF == 1` for a one-shot scatter. Relaxing the gate (or replacing Input 2 with an animated source) is how time-additive attractor animation lands. When that happens, two things to revisit:
-- **Cull stall-state on new attractors.** Fresh attractors arrive with `stall_count=0, prev_closest_dist=0`. On their first cull pass, `closest_dist ≥ 0` will tick `stall_count` immediately. Either init `prev_closest_dist` to a large value in `set_attractor` (which already runs on new attractors before merge), or guard the first-visit with a `visited` flag.
-- **Dedup.** If the upstream animated source can re-emit the same point, a dedup step belongs upstream of merge (the solver does not dedup).
+**Note on `switchif1` (frame-1 attractor gate).** Temporary bootstrap. The pipeline already supports streaming attractors via `merge_new_attractors` — each frame, Input 2 of the solver is merged in, so in principle new attractors can appear on any frame. The switchif currently clamps this to `$SF == 1` for a one-shot scatter. Relaxing the gate (or replacing Input 2 with an animated source) is how time-additive attractor animation lands. When that happens: if the upstream animated source can re-emit the same point, a dedup step belongs upstream of merge (the solver does not dedup).
 
 ---
 
@@ -135,13 +133,12 @@ Outer filter: `is_tree_node == 1`. Two independent paths:
 
 Arc-length on the tip path preserves overshoot and is drift-free under variable `dt`. No `did_grow` / `new_P` / `target_P` writes — those attributes are gone.
 
-### cull (OpenCL @KERNEL) — attractor stall
-Runs over attractors only (early-return on `is_attractor < 0.5`).
+### cull (OpenCL @KERNEL) — attractor proximity kill
+Runs over attractors only (early-return on `is_attractor < 0.5` or `active < 0.5`).
 
-- 27-cell neighbor search for closest tree-node distance (`closest_dist`).
-- Immediate kill: any tree node within `kill_radius` → `active=0`.
-- Stall kill: `closest_dist >= prev_closest_dist` for `stall_frames` consecutive frames → `active=0`.
-- Empty-neighborhood guard: stall state only updates when the search actually found a tree node (`best_d2 < FLT_MAX`).
+27-cell neighbor search. Any tree node within `kill_radius` → `active=0`, return. Single concern: consumption by proximity.
+
+**No stall kill.** The previous `stall_frames` mechanism was retired 2026-04-19 — its original purpose (preventing static-tip over-spawn in the direct-step model) is now handled at the source by `arc_since_spawn` in topology. Archived with revival recipe in [optimization.md](./optimization.md). Re-add if Phase 2 VDB obstacle constraints cause trapped-attractor accumulation.
 
 **No dead-tip cull.** We tried it (Stage 2, Apr 2026) and dropped it: newborn tips flickered in/out before accumulating attract signal, and orphan tips are cheap (attract writes to them only when picked). If perf ever degrades from stranded tips, revisit with either a newborn grace period (`@Time - birth_time >= grace`) or a geometric bounds test (tip `P` outside scatter bbox → `active=0`).
 
@@ -161,7 +158,7 @@ Strips transient grid attribs before feedback: `cell_count`, `cell_start`, `cell
 - Attract accumulator (reset every frame by integrate): `i@att_ix/iy/iz`, `i@att_count`.
 - Shared contributors accumulator (reset every frame by integrate): `i@acc_ix/iy/iz`.
 
-**Attractors:** `P`, `is_tree_node=0`, `is_attractor=1`, `active=1`, `closest_node`, `closest_dist`, `prev_closest_dist`, `stall_count`.
+**Attractors:** `P`, `is_tree_node=0`, `is_attractor=1`, `active=1`, `closest_node` (debug/viz).
 
 **Detail (transient, stripped by del_grid_attr):** `cell_count[]`, `cell_start[]`, `cell_offset[]`, `sorted_idx[]`, `cell_size`, `total_cells`, `grid_min`, `grid_res`.
 
@@ -189,8 +186,7 @@ See the plan's "Force contract enforcement" guardrail for failure modes.
 |---|---|---|---|
 | `step_size` | float | 0.2 | topology rhythm (arc-length threshold) |
 | `perception_radius` | float | (project) | attract search + grid cell size |
-| `kill_radius` | float | 0.05 | attractor immediate-kill radius |
-| `stall_frames` | int | 10 | attractor stall kill |
+| `kill_radius` | float | 0.05 | attractor proximity-kill radius |
 | `attract_strength` | float | 1.0 | scales attract's force on its winner |
 | `damping` | float | 2.0 | `(1 - damping*dt)` — must be < 1/dt |
 | `max_speed` | float | `2 × step_size / dt` | velocity clamp; must be ≥ step_size/dt |

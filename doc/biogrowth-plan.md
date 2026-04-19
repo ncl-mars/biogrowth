@@ -145,8 +145,9 @@ grid_bounds → grid_count → prefix_sum → grid_scatter
 - No `did_grow` / `new_P` writes anywhere.
 - **Why the nudge is velocity, not position:** segment starts at length 0 (parent and child at same P), which matches the tip-extension path. The integrator grows the segment over the child's lifetime.
 
-### `cull` (attractor stall only)
-- Attractor stall/kill logic unchanged: immediate kill within `kill_radius`, stall kill when `closest_dist` stops improving for `stall_frames`, empty-neighborhood guard on `best_d2 < FLT_MAX`.
+### `cull` (attractor proximity kill)
+- Single concern: attractor within `kill_radius` of any tree node → `active=0`.
+- **Stall kill removed 2026-04-19.** Made obsolete by `arc_since_spawn` in topology (static tips don't over-spawn at the source anymore). Archived in [optimization.md](./optimization.md) with revival recipe; re-add if Phase 2 VDB constraints cause trapped-attractor accumulation.
 - **Dead-tip cull tried and dropped (Stage 2, Apr 2026).** Flickered newborn tips; orphan tips are cheap (attract only writes to picked nodes); interior branching resurrects dead regions when new attractors arrive. If stranded-tip perf matters later: newborn grace period (`@Time - birth_time >= grace`) or geometric bounds test against scatter bbox.
 
 ### `grid_count`, `grid_scatter`
@@ -215,7 +216,7 @@ Live code (AppData\Temp\*, current session prefixes — will change on reboot):
 - `41_topology_snippet.vfl` — arc-length spawn, is_tip, child v inheritance
 - `46_attract_kernelcode.cl` — force contributor
 - `47_grow_kernelcode.cl` → rename to `integrate` — full rewrite
-- `40_cull_kernelcode.cl` — attractor stall only (dead-tip cull tried and reverted)
+- `40_cull_kernelcode.cl` — attractor proximity kill only (stall + dead-tip both removed)
 - `37_grid_count_kernelcode.cl`, `39_grid_scatter_kernelcode.cl`, `38_prefix_sum_snippet.vfl` — drop is_arrived filter and the `grid_dirty` early-return
 - `48_grid_dirty_snippet.vfl` — **delete the node** (see [optimization.md](./optimization.md))
 - `61_set_grid_dirty_snippet.vfl` (outside solver) — **delete the node**
@@ -232,7 +233,7 @@ Solver spare parms to add/promote:
 - `tropism_strength` (float, default 0.0 — off by default; turn on for biased growth)
 - `child_velocity_inherit` (float, default 0.5)
 
-Kept as-is: `step_size`, `perception_radius`, `kill_radius`, `tropism` (float3 direction), `stall_frames`.
+Kept as-is: `step_size`, `perception_radius`, `kill_radius`, `tropism` (float3 direction).
 
 ## Verification
 

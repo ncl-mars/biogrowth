@@ -1,9 +1,6 @@
 //-- set attribs
 i@active = 1;
 i@closest_node = -1;
-f@closest_dist = 1e38;
-f@prev_closest_dist = 1e38;
-i@stall_count = 0;
 
 //-- set group
 i@group_attractors = 1;
