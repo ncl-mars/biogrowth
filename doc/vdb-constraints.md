@@ -101,6 +101,8 @@ acc_* += dir × photo_strength
 ### VDB binding in SOP OCL
 `#bind vdb <name> float input=N read` (scalar) or `float3` (vector). **Not `#bind volume`** — that's for native Houdini volumes. Sampling: `@name.worldSample(P)` and `@name.worldGradient(P)` (native, cnanovdb-backed). No central-diff fallback needed.
 
+**Every VDB binding is `optional`.** Add the flag to the bind line and guard usage with `@<name>.bound` inside the kernel. When the VDB isn't wired (upstream bus empty of that named primitive), the contributor early-returns (plain contributors) or skips its stage (fused integrate: avoid+collision disable together when `collision_sdf` unbound). This means every constraint — avoid, collision, surface, density, photo — is individually optional at authoring time. A scene with no colliders, no surface, no density field still cooks: each bound-check is a one-cycle early-out. Default values for companion VDBs if only the primary is wired: `avoid_weight → 1.0`, `response_type → 2 (slide)`.
+
 ### Node placement
 Inside solver:
 ```
@@ -158,6 +160,10 @@ Mentioned for continuity, not built here:
 - **Taper radius per node** — per-node float attribute driven by depth/age, consumed by the downstream Sweep SOP to give each polyline a thickness profile.
 - **Sweep meshing** — outside the solver, turns polylines into tubes. Material/render setup downstream.
 - **Self-collision via Sweep-proxy VDB** — feedback loop: every N frames, voxelize the swept tubes into an "occupied" VDB and feed it back in as an extra collision SDF. Prevents branches from crossing each other at scale.
+
+## Future extensions
+
+- **Per-contributor falloff ramp.** Current falloff across contributors is a fixed `1 - smoothstep(0, range, |d|)` (C¹-continuous, no edge at range boundary). If a scene proves smoothstep wrong, add a Houdini `Ramp` parm `<name>_falloff_ramp` per contributor, bake it into a 1D float array as a detail attrib (32–64 samples is plenty), and lerp inside the kernel. Deferred until there's evidence the default is actually limiting — a ramp is more work than a discrete dropdown but is the only approach that doesn't sprawl into `<name>_falloff_type` + `<name>_falloff_k` parm pairs per contributor.
 
 ## Open questions
 

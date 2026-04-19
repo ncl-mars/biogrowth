@@ -43,9 +43,9 @@
 #bind point  &acc_iy            int
 #bind point  &acc_iz            int
 
-#bind vdb    collision_sdf      float  input=1 read
-#bind vdb    avoid_weight       float  input=1 read
-#bind vdb    response_type      float  input=1 read
+#bind vdb    collision_sdf      float  input=1 read optional
+#bind vdb    avoid_weight       float  input=1 read optional
+#bind vdb    response_type      float  input=1 read optional
 
 #bind parm damping          float  val=2.0
 #bind parm max_speed        float  val=10.0
@@ -76,17 +76,22 @@
     float3 a = att_force + shared_force + tropism_force;
 
     // ----- 2. inline avoid (soft SDF-anticipation) -----
-    float3 v   = @velocity;
-    float  sdf = @collision_sdf.worldSample(@P);
-    if (sdf < @avoid_range) {
-        float3 n  = bg_safe_normalize(@collision_sdf.worldGradient(@P));
-        float  vn = dot(v, n);
-        if (vn < 0.0f) {                                  // moving into surface
-            float3 r       = v - 2.0f * vn * n;           // reflect v across surface
-            float3 dir     = bg_safe_normalize(r);
-            float  falloff = 1.0f - smoothstep(0.0f, @avoid_range, sdf);
-            float  wsample = @avoid_weight.worldSample(@P);
-            a += dir * (@avoid_strength * falloff * wsample);
+    //  Entire wall subsystem (avoid + collision) is optional — disabled when
+    //  collision_sdf is not wired. avoid_weight / response_type default to 1.0
+    //  and 2.0 (slide) respectively if their VDBs are absent.
+    float3 v = @velocity;
+    if (@collision_sdf.bound) {
+        float sdf = @collision_sdf.worldSample(@P);
+        if (sdf < @avoid_range) {
+            float3 n  = bg_safe_normalize(@collision_sdf.worldGradient(@P));
+            float  vn = dot(v, n);
+            if (vn < 0.0f) {                                  // moving into surface
+                float3 r       = v - 2.0f * vn * n;           // reflect v across surface
+                float3 dir     = bg_safe_normalize(r);
+                float  falloff = 1.0f - smoothstep(0.0f, @avoid_range, sdf);
+                float  wsample = @avoid_weight.bound ? @avoid_weight.worldSample(@P) : 1.0f;
+                a += dir * (@avoid_strength * falloff * wsample);
+            }
         }
     }
 
@@ -101,23 +106,27 @@
     float  arc   = @arc_since_spawn + length(dP);
 
     // ----- 4. inline collision (hard post-step resolve) -----
-    float sdf_new = @collision_sdf.worldSample(P_new);
-    if (sdf_new < @surface_band) {
-        float3 n    = bg_safe_normalize(@collision_sdf.worldGradient(P_new));
-        float  push = @surface_band - sdf_new;            // >= 0
-        P_new += n * push;
-        arc   -= push;                                    // teleport isn't traveled
+    if (@collision_sdf.bound) {
+        float sdf_new = @collision_sdf.worldSample(P_new);
+        if (sdf_new < @surface_band) {
+            float3 n    = bg_safe_normalize(@collision_sdf.worldGradient(P_new));
+            float  push = @surface_band - sdf_new;            // >= 0
+            P_new += n * push;
+            arc   -= push;                                    // teleport isn't traveled
 
-        int type = (int)round(@response_type.worldSample(P_new));
-        if (type != 0) {
-            float vn = dot(v, n);
-            if (vn < 0.0f) {
-                if (type == 1) {
-                    v = (float3)(0.0f, 0.0f, 0.0f);
-                } else if (type == 2) {
-                    v = (v - vn * n) * (1.0f - @friction);
-                } else if (type == 3) {
-                    v = (v - 2.0f * vn * n) * @restitution;
+            int type = @response_type.bound
+                       ? (int)round(@response_type.worldSample(P_new))
+                       : 2;                                   // default: slide
+            if (type != 0) {
+                float vn = dot(v, n);
+                if (vn < 0.0f) {
+                    if (type == 1) {
+                        v = (float3)(0.0f, 0.0f, 0.0f);
+                    } else if (type == 2) {
+                        v = (v - vn * n) * (1.0f - @friction);
+                    } else if (type == 3) {
+                        v = (v - 2.0f * vn * n) * @restitution;
+                    }
                 }
             }
         }
