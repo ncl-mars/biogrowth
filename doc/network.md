@@ -27,7 +27,7 @@ Single geometry stream inside the solver — tree nodes and attractors stay merg
        (input 1)                                    (input 2)
            \                                           /
             \                                         /
-             [SOP Solver: tree_growth]
+             [SOP Solver: biogrowth]
                        |
                  [split_attractors]
                        |         |
@@ -90,7 +90,7 @@ Serial exclusive prefix sum over `cell_count[]` into `cell_start[]`. Resets `cel
 ### grid_scatter (OpenCL @KERNEL)
 Runs over every point. Skips non-tree-nodes. Claims `sorted_idx[cell_start + cell_offset++] = ptnum` atomically. After this pass, `sorted_idx[]` holds tree-node indices grouped by cell.
 
-Grid is rebuilt unconditionally every frame. The previous `grid_dirty` gate was retired with the physics refactor — see [grid_dirty.md](./grid_dirty.md) for the archived mechanism and re-introduction recipe.
+Grid is rebuilt unconditionally every frame. The previous `grid_dirty` gate was retired with the physics refactor — see [optimization.md](./optimization.md) for the archived mechanism and re-introduction recipe.
 
 ### attract (OpenCL @KERNEL) — winner-take-all over any tree node
 Runs over every point. Skips non-attractors / inactive attractors. For each active attractor:
@@ -104,9 +104,9 @@ Attract owns the `att_*` accumulator exclusively. Writes to interior nodes are h
 Runs over every point. Early return on `is_tree_node < 0.5` OR `is_tip < 0.5`. **Interior nodes never move.**
 
 Sums three force sources:
-- `att_force = tg_decode_dir(att_*) / att_count` (averaged) when `att_count > 0`
-- `shared_force = tg_decode_dir(acc_*)` (raw sum, from shared contributors — tropism and future VDB chain)
-- `tropism_force = tg_safe_normalize(tropism) × tropism_strength`
+- `att_force = bg_decode_dir(att_*) / att_count` (averaged) when `att_count > 0`
+- `shared_force = bg_decode_dir(acc_*)` (raw sum, from shared contributors — tropism and future VDB chain)
+- `tropism_force = bg_safe_normalize(tropism) × tropism_strength`
 
 Semi-implicit Euler with damping and velocity clamp:
 ```
@@ -177,7 +177,7 @@ Every contributor (attract + shared) must:
    - `attract` → `att_*` + `att_count` (averaged in integrate).
    - All others → shared `acc_*` (raw vector sum; each contributor's strength is its own knob).
 
-Fixed-point accumulation uses `TG_DIR_SCALE = 1e4` in `tree_growth.cl`. int32 max ≈ 214k unit-vectors per axis, safe for hotspot tips.
+Fixed-point accumulation uses `BG_DIR_SCALE = 1e4` in `biogrowth.cl`. int32 max ≈ 214k unit-vectors per axis, safe for hotspot tips.
 
 See the plan's "Force contract enforcement" guardrail for failure modes.
 

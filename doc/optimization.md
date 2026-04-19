@@ -1,9 +1,15 @@
-# grid_dirty — Retired Optimization
+# Optimization — Retired & Archived Mechanisms
+
+This doc collects optimization logic that was once part of BioGrowth but has been removed. Preserved so the mechanisms can be re-introduced if future pipeline changes make them worthwhile again.
+
+Each section stands alone: status, what it was, why it was removed, when to reconsider, recipe to rebuild.
+
+---
+
+# 1. grid_dirty — skip uniform-grid rebuild on idle frames
 
 **Status:** removed during the physics refactor (feature/physics, Stage 1).
 **Last present in code:** commit `bf1d2b3` (`fix(cull): guard stall state against empty 27-cell searches`) on branch `feature/vdb-constraints`.
-
-Preserved here because the mechanism may be worth re-introducing if future pipeline changes make grid rebuilds significantly more expensive than they are today.
 
 ---
 

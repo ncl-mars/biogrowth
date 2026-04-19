@@ -9,7 +9,7 @@ The physics refactor (`feat: physics integrator...`) was built specifically to h
 **Force contract** (from biogrowth-plan.md, repeated here):
 1. Inner loop skips non-tips (`is_tip < 0.5 continue`).
 2. Emit pre-normalized direction scaled by this contributor's own `<name>_strength` parm.
-3. Atomic-add via `tg_atomic_add_dir(acc_ix, acc_iy, acc_iz, ptnum, dir)`. No count, no averaging.
+3. Atomic-add via `bg_atomic_add_dir(acc_ix, acc_iy, acc_iz, ptnum, dir)`. No count, no averaging.
 
 Violating (1) wastes writes; violating (2) produces magnitude blow-up near strong gradients.
 
@@ -43,7 +43,7 @@ acc_* += dir × surface_strength × weight
 **Kernel:**
 ```
 grad   = grad_density(P)
-dir    = tg_safe_normalize(grad)
+dir    = bg_safe_normalize(grad)
 weight = saturate((sample_density(P) - density_threshold) / density_range)
 acc_* += dir × density_strength × weight
 ```
@@ -55,7 +55,7 @@ acc_* += dir × density_strength × weight
 **Kernel:**
 ```
 v      = sample_vector(light_dir, P)
-dir    = tg_safe_normalize(v)
+dir    = bg_safe_normalize(v)
 acc_* += dir × photo_strength
 ```
 **Parms:** `photo_strength`.
@@ -83,7 +83,7 @@ VDBs enter the solver via additional inputs (Input 3+) or `Object Merge` from ou
 ## Staging
 
 ### Stage 0 — plumbing
-- Add a `vdb_sample` helper to `tree_growth.cl` (or a new `vdb.cl` include) wrapping `#bind volume` access patterns and the central-diff gradient. Document the force-contract reminder at the top.
+- Add a `vdb_sample` helper to `biogrowth.cl` (or a new `vdb.cl` include) wrapping `#bind volume` access patterns and the central-diff gradient. Document the force-contract reminder at the top.
 - Verify a trivial "no-op contributor" node compiles and runs in the solver chain (reads a VDB, atomic-adds zero into `acc_*`). Proves routing works.
 
 ### Stage 1 — obstacle
@@ -106,7 +106,7 @@ VDBs enter the solver via additional inputs (Input 3+) or `Object Merge` from ou
 
 ### Stage 5 — cleanup
 - Sync `hou/scripts/ocl/sop/*.cl` tracking copies.
-- Update `.claude/network.md` with the new contributor chain.
+- Update `doc/network.md` with the new contributor chain.
 - Update `project_biogrowth.md` memory.
 
 ## Phase 3 (out of scope for this plan)

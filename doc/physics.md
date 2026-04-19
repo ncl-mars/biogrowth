@@ -66,7 +66,7 @@ Semi-implicit Euler, because:
 
 ## Implementation
 
-Runs in [integrate_kernelcode.cl](../hou/scripts/ocl/sop/tree_growth_integrate.cl) (tracking copy); live snippet is whatever prefix Houdini's Temp dir assigns.
+Runs in [integrate_kernelcode.cl](../hou/scripts/ocl/sop/biogrowth_integrate.cl) (tracking copy); live snippet is whatever prefix Houdini's Temp dir assigns.
 
 ```cl
 float dt   = @TimeInc;

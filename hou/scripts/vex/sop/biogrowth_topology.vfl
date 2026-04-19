@@ -1,0 +1,62 @@
+if (i@is_tree_node < 1) return;
+
+// ----- Tip extension: linear growth along arc-length ----------------------
+if (i@is_tip == 1 && f@arc_since_spawn >= chf("step_size")) {
+    int child = addpoint(0, v@P);
+    setpointattrib(0, "is_tree_node",    child, 1);
+    setpointattrib(0, "is_attractor",    child, 0);
+    setpointattrib(0, "is_tip",          child, 1);
+    setpointattrib(0, "active",          child, 1);
+    setpointattrib(0, "birth_time",      child, f@Time);
+    setpointattrib(0, "velocity",        child, v@velocity * chf("child_velocity_inherit"));
+    setpointattrib(0, "arc_since_spawn", child, 0.0);
+    setpointattrib(0, "att_ix",    child, 0);
+    setpointattrib(0, "att_iy",    child, 0);
+    setpointattrib(0, "att_iz",    child, 0);
+    setpointattrib(0, "att_count", child, 0);
+    setpointattrib(0, "acc_ix",    child, 0);
+    setpointattrib(0, "acc_iy",    child, 0);
+    setpointattrib(0, "acc_iz",    child, 0);
+
+    int prim = addprim(0, "polyline");
+    addvertex(0, prim, @ptnum);
+    addvertex(0, prim, child);
+
+    @is_tip           = 0;
+    v@velocity        = {0, 0, 0};
+    f@arc_since_spawn -= chf("step_size");
+    return;
+}
+
+// ----- Interior branching: new tip from an interior node that was picked --
+if (i@is_tip == 0 && i@att_count > 0) {
+    vector dir = set((float)i@att_ix, (float)i@att_iy, (float)i@att_iz);
+    dir = normalize(dir);
+
+    // Tiny nudge so attract picks child (not parent) next frame.
+    vector init_v = dir * 1e-3;
+
+    int child = addpoint(0, v@P);
+    setpointattrib(0, "is_tree_node",    child, 1);
+    setpointattrib(0, "is_attractor",    child, 0);
+    setpointattrib(0, "is_tip",          child, 1);
+    setpointattrib(0, "active",          child, 1);
+    setpointattrib(0, "birth_time",      child, f@Time);
+    setpointattrib(0, "velocity",        child, init_v);
+    setpointattrib(0, "arc_since_spawn", child, 0.0);
+    setpointattrib(0, "att_ix",    child, 0);
+    setpointattrib(0, "att_iy",    child, 0);
+    setpointattrib(0, "att_iz",    child, 0);
+    setpointattrib(0, "att_count", child, 0);
+    setpointattrib(0, "acc_ix",    child, 0);
+    setpointattrib(0, "acc_iy",    child, 0);
+    setpointattrib(0, "acc_iz",    child, 0);
+
+    int prim = addprim(0, "polyline");
+    addvertex(0, prim, @ptnum);
+    addvertex(0, prim, child);
+
+    // Reset parent's accumulators so it doesn't re-spawn every frame.
+    i@att_ix = 0; i@att_iy = 0; i@att_iz = 0; i@att_count = 0;
+    i@acc_ix = 0; i@acc_iy = 0; i@acc_iz = 0;
+}

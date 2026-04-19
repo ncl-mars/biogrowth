@@ -1,4 +1,4 @@
-#include "$HIP/scripts/ocl/include/tree_growth.cl"
+#include "$HIP/scripts/ocl/include/biogrowth.cl"
 #include "$HIP/scripts/ocl/include/utils.cl"
 
 #bind point  &P                 float3
@@ -26,11 +26,11 @@
 
     float3 att_force = (float3)(0.0f, 0.0f, 0.0f);
     if (@att_count > 0) {
-        att_force = tg_decode_dir(@att_ix, @att_iy, @att_iz) / (float)@att_count;
+        att_force = bg_decode_dir(@att_ix, @att_iy, @att_iz) / (float)@att_count;
     }
 
-    float3 shared_force  = tg_decode_dir(@acc_ix, @acc_iy, @acc_iz);
-    float3 tropism_force = tg_safe_normalize(@tropism) * @tropism_strength;
+    float3 shared_force  = bg_decode_dir(@acc_ix, @acc_iy, @acc_iz);
+    float3 tropism_force = bg_safe_normalize(@tropism) * @tropism_strength;
 
     float3 a = att_force + shared_force + tropism_force;
 

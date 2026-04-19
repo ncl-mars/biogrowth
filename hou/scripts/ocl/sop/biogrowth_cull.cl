@@ -1,4 +1,4 @@
-#include "$HIP/scripts/ocl/include/tree_growth.cl"
+#include "$HIP/scripts/ocl/include/biogrowth.cl"
 
 #bind point &P                   float3
 #bind point  is_attractor        int    read
@@ -25,7 +25,7 @@
     float3 apos   = @P;
     float  kr2    = @kill_radius * @kill_radius;
     int3   gres   = convert_int3(@grid_res);
-    int3   center = tg_cell_coord(apos, @grid_min, @cell_size);
+    int3   center = bg_cell_coord(apos, @grid_min, @cell_size);
 
     __global const int*   counts = (const __global int*)  @cell_count.data;
     __global const int*   starts = (const __global int*)  @cell_start.data;
@@ -39,9 +39,9 @@
     for (int dx = -1; dx <= 1; dx++)
     {
         int3 nc = center + (int3)(dx, dy, dz);
-        if (!tg_cell_valid(nc, gres)) continue;
+        if (!bg_cell_valid(nc, gres)) continue;
 
-        int cell_lin = tg_cell_linear(nc, gres);
+        int cell_lin = bg_cell_linear(nc, gres);
         int start    = starts[cell_lin];
         int count    = counts[cell_lin];
 

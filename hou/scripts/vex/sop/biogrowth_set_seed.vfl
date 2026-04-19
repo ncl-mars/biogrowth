@@ -1,0 +1,20 @@
+i@is_tree_node = 1;
+i@is_attractor = 0;
+i@is_tip       = 1;      // seed is a tip
+
+// Attract accumulator
+i@att_ix    = 0;
+i@att_iy    = 0;
+i@att_iz    = 0;
+i@att_count = 0;
+
+// Shared accumulator for VDB / other contributors
+i@acc_ix = 0;
+i@acc_iy = 0;
+i@acc_iz = 0;
+
+// Physics state
+v@velocity        = {0, 0, 0};
+f@arc_since_spawn = 0;
+
+i@active = 1;

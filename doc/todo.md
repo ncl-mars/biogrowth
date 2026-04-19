@@ -1,0 +1,31 @@
+# TODO
+
+## Next: VDB constraints (Phase 2)
+
+Branch: `feature/vdb-constraints`. Current plan lives in [vdb-constraints.md](vdb-constraints.md) (force-contributor chain on the physics model — each constraint atomic-adds into the shared `acc_*` accumulator between `attract` and `integrate`).
+
+Answer the three open questions at the bottom of that doc (gradient support, input routing, strength viz), then start Stage 0: `vdb.cl` helper + no-op contributor node in the chain.
+
+## Then: Phase 3 — Post-sim meshing
+
+Taper radius per node + Sweep SOP meshing (outside the solver). See `vdb-constraints.md` "Phase 3 (out of scope)" section.
+
+---
+
+## Background: Houdini Project Snapshot Tool
+
+Shelf tool that dumps the full node network to disk so Claude can read the project without needing the .hip open. Needed eventually — would let future sessions start cold without me having to ask for every Temp file.
+
+### Output
+- One file per snippet node — VEX wrangles, OCL kernels, Python SOPs. Named by node path (e.g. `obj_geo1_solver_grid_count_kernelcode.cl`), written to `$HIP/scripts/dump/` or `.claude/dump/`.
+- `_network.md` — full graph: node name, type, connections, key non-snippet parms, ordered top-to-bottom.
+
+### Python
+- `hou.node().parm("snippet").eval()` — reads any code snippet
+- `hou.node().outputs()` / `.inputs()` — connection graph
+- `hou.node().parmTemplateGroup()` — enumerate parms
+- Walk recursively from a root node
+
+### Usage
+- Run before a Claude session. Optionally commit the dump, or add `.claude/dump/` back to .gitignore and regenerate on demand.
+- Re-run when the network changes.

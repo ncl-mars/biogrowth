@@ -33,7 +33,7 @@ Branch: `feature/physics` (already checked out, branched from `feature/vdb-const
 - **Arc-length spawning** replaces `did_grow`: each node accumulates `arc_since_spawn += length(v*dt)`; topology spawns when `>= step_size` and subtracts `step_size` (preserves overshoot, drift-free under variable `dt`).
 - **`is_arrived`, `target_P`, `did_grow`, `new_P` all disappear.** Walking and arrived collapse into "integrate under physics."
 - **Force contract:** contributors emit `normalized_direction × strength_parm` before atomic-add. Scope (tips-only vs. any tree node) is per-contributor: **attract writes to any tree node** (drives branching); tropism is inline in integrate (tips-only by construction); future VDB contributors choose their own scope. Accumulators on interior nodes that don't trigger branching must still be reset per-frame (today this is safe because only attract writes to interior, and topology resets `att_*` when it branches; a future contributor writing to `acc_*` on interiors would need a reset path — see Stage 2 gotcha).
-- **Fixed-point scale for force sums:** drop from `TG_DIR_SCALE=1e6` to `1e4`. At 1e6, int32 saturates at ~2140 unit-vectors — hotspot nodes near the seed can exceed this. 1e4 gives ~214k headroom with plenty of precision for force directions.
+- **Fixed-point scale for force sums:** drop from `BG_DIR_SCALE=1e6` to `1e4`. At 1e6, int32 saturates at ~2140 unit-vectors — hotspot nodes near the seed can exceed this. 1e4 gives ~214k headroom with plenty of precision for force directions.
 
 ## Integrator Survey
 
@@ -85,8 +85,8 @@ grid_bounds → grid_count → prefix_sum → grid_scatter
       float  d2    = dot(apos - npos, apos - npos);
       if (d2 < best_d2) { best_d2 = d2; best = node_idx; }
   if (best < 0) return;                            // no tree-node in perception_radius
-  float3 dir = tg_safe_normalize(apos - npos_best) * attract_strength;  // seek: tip → attractor
-  tg_atomic_add_dir(att_ix, att_iy, att_iz, best, dir);
+  float3 dir = bg_safe_normalize(apos - npos_best) * attract_strength;  // seek: tip → attractor
+  bg_atomic_add_dir(att_ix, att_iy, att_iz, best, dir);
   atomic_inc(&att_count[best]);
   ```
 - Parms: single `attract_strength` (float, default 1.0).
@@ -104,14 +104,14 @@ grid_bounds → grid_count → prefix_sum → grid_scatter
   // Attract: averaged over the N attractors that picked this tip
   float3 att_force = (float3)(0, 0, 0);
   if (@att_count > 0) {
-      att_force = tg_decode_dir(@att_ix, @att_iy, @att_iz) / (float)@att_count;
+      att_force = bg_decode_dir(@att_ix, @att_iy, @att_iz) / (float)@att_count;
   }
 
   // Shared contributors (future VDB chain): raw vector sum, each already scaled
-  float3 shared_force = tg_decode_dir(@acc_ix, @acc_iy, @acc_iz);
+  float3 shared_force = bg_decode_dir(@acc_ix, @acc_iy, @acc_iz);
 
   // Built-in tropism — inline because it's cheap and needs no grid access
-  float3 tropism_force = tg_safe_normalize(@tropism) * @tropism_strength;
+  float3 tropism_force = bg_safe_normalize(@tropism) * @tropism_strength;
 
   float3 a = att_force + shared_force + tropism_force;
 
@@ -139,7 +139,7 @@ grid_bounds → grid_count → prefix_sum → grid_scatter
   - Parent: `i@is_tip=0; v@velocity={0,0,0}; f@arc_since_spawn -= chf("step_size");` (parent freezes — interior node).
   - `return;` — one spawn per point per frame.
 - **Interior branching path:** `i@is_tip == 0 && i@att_count > 0` → interior node has been targeted by ≥1 attractor. Spawn new tip at parent's P.
-  - Decode direction: `vector dir = normalize(set((float)i@att_ix, (float)i@att_iy, (float)i@att_iz));` (scale factor cancels under normalize — no need to touch `TG_DIR_SCALE` in VEX).
+  - Decode direction: `vector dir = normalize(set((float)i@att_ix, (float)i@att_iy, (float)i@att_iz));` (scale factor cancels under normalize — no need to touch `BG_DIR_SCALE` in VEX).
   - Child: same attribs as tip-extension child, but `velocity = dir * 1e-3` (tiny nudge — enough to make the child strictly closer to the attractor next frame than the parent; integrator accelerates it from there).
   - Parent: reset `i@att_ix=0; i@att_iy=0; i@att_iz=0; i@att_count=0; i@acc_ix=0; i@acc_iy=0; i@acc_iz=0;` — parent remains interior. Reset prevents re-spawn pile-up next frame.
 - No `did_grow` / `new_P` writes anywhere.
@@ -163,15 +163,15 @@ grid_bounds → grid_count → prefix_sum → grid_scatter
 ### `del_grid_attr`
 - Detail attribs stripped: unchanged list (`cell_count, cell_start, cell_offset, sorted_idx, cell_size, total_cells, grid_min, grid_res`).
 
-### `tree_growth.cl` include
-- `TG_DIR_SCALE` drop from `1000000.0f` to `10000.0f`. Add block comment documenting the **force contract** (contributors emit `normalized_dir × strength_parm`).
+### `biogrowth.cl` include
+- `BG_DIR_SCALE` drop from `1000000.0f` to `10000.0f`. Add block comment documenting the **force contract** (contributors emit `normalized_dir × strength_parm`).
 
 ## Numerical Stability & Tuning Guardrails
 
 - **Damping × dt < 1.** Clamp via `max(0, 1 - damping*dt)`. At 24fps (`dt≈0.0417`), safe damping < 24. Document on solver parm.
 - **max_speed × dt ≥ step_size.** Otherwise topology never spawns. Recommend default `max_speed = 2 * step_size / expected_dt`.
 - **max_speed × dt ≪ many node-lengths.** Otherwise one frame traverses far and polylines zig-zag visually.
-- **TG_DIR_SCALE=1e4** — gives ~214k unit-vectors of headroom at int32 max; safe for hotspot nodes.
+- **BG_DIR_SCALE=1e4** — gives ~214k unit-vectors of headroom at int32 max; safe for hotspot nodes.
 - **First-frame bootstrap.** Seed has `v=0` and `is_tip=1`. Attract writes `att_*` → integrate produces v. Works as long as attractors exist within `perception_radius` of the seed on frame 1.
 - **Force contract enforcement.** Every contributor must pre-normalize and scale by its own strength parm, and skip non-tips. Violations → magnitude blow-up near strong gradients (e.g. a raw `1/d²` obstacle field written into `acc_*` would dominate other contributors in the shared sum).
 - **Two-era boundary.** Nothing in the growth-era solver should try to move interior nodes. That work belongs to the downstream mechanical deformer. If you find yourself wanting to, add it to the deformer, not here.
@@ -182,7 +182,7 @@ grid_bounds → grid_count → prefix_sum → grid_scatter
 - Update `set_seed` snippet: add `velocity`, `arc_since_spawn`, `is_tip=1` init; rename `grow_dir_*/grow_count` → `att_*/att_count` in the init list; add `acc_*=0` (new, inert in Stage 0).
 - Update `topology` snippet: set `is_tip=1` on child, `is_tip=0` on parent (no other behavior change).
 - Rename `grow_dir_ix/iy/iz` → `att_ix/iy/iz` and `grow_count` → `att_count` in `attract` and `grow` kernels (find/replace in snippets).
-- Drop `TG_DIR_SCALE` to `1e4` in `tree_growth.cl`. Re-render a frame — visual identical (scale is internal to accumulator, decoded before normalize).
+- Drop `BG_DIR_SCALE` to `1e4` in `biogrowth.cl`. Re-render a frame — visual identical (scale is internal to accumulator, decoded before normalize).
 
 **Exit criteria:** sim output identical to `feature/vdb-constraints` reference. Commit as `refactor: physics schema migration (no-op)`.
 
@@ -190,7 +190,7 @@ grid_bounds → grid_count → prefix_sum → grid_scatter
 - Replace `grow` snippet with `integrate` kernel (new body per spec above, with early-return on `is_tip<1`). Rename the node.
 - Rewrite `attract` to write attract-only accumulator `att_* += normalized_dir × attract_strength; att_count += 1`, skipping non-tips during the 27-cell search.
 - Rewrite `topology`: arc-length spawning, child velocity inheritance, `is_tip` maintenance, parent `velocity={0,0,0}` freeze. Remove all `did_grow` / `new_P` / `target_P` writes.
-- Remove the `grid_dirty` mechanism entirely: delete the `set_grid_dirty` node outside the solver, the inner `grid_dirty` clear wrangle, and the gate early-return in `grid_count` / `prefix_sum` / `grid_scatter`. Grid rebuilds every frame. See [grid_dirty.md](./grid_dirty.md) for the archived recipe if it ever needs to come back.
+- Remove the `grid_dirty` mechanism entirely: delete the `set_grid_dirty` node outside the solver, the inner `grid_dirty` clear wrangle, and the gate early-return in `grid_count` / `prefix_sum` / `grid_scatter`. Grid rebuilds every frame. See [optimization.md](./optimization.md) for the archived recipe if it ever needs to come back.
 - Remove `is_arrived` filter in `grid_count` / `grid_scatter` (attribute gone).
 - Promote new solver parms: `damping`, `max_speed`, `attract_strength`, `child_velocity_inherit`, `tropism_strength`. Remove/retire the old `tropism_strength` if it had a different meaning.
 
@@ -201,10 +201,10 @@ grid_bounds → grid_count → prefix_sum → grid_scatter
 ### Stage 2 — Polish & cleanup
 - Dead-tip cull: tried and dropped (flickered newborn tips, orphans are cheap). See the `cull` section above for the revisit recipe.
 - Delete dead attribs from `del_grid_attr` if any remain; verify `is_arrived` doesn't leak via feedback.
-- Update `tree_growth.cl` comment block with force-contract documentation (contributors emit `normalized_dir × strength_parm`, skip non-tips, write to shared `acc_*` — attract is the only exception and owns its own `att_*` accumulator).
-- **Spin out the Integrator Survey section of this plan into `.claude/physics.md`** so it lives alongside `network.md` and `tree_growth_plan.md` as a reference doc. Link from `.claude/network.md`.
+- Update `biogrowth.cl` comment block with force-contract documentation (contributors emit `normalized_dir × strength_parm`, skip non-tips, write to shared `acc_*` — attract is the only exception and owns its own `att_*` accumulator).
+- **Spin out the Integrator Survey section of this plan into `doc/physics.md`** so it lives alongside `network.md` and `biogrowth-plan.md` as a reference doc. Link from `doc/network.md`.
 - Update tracking copies under `d:/SPEC/BioGrowth/hou/scripts/ocl/sop/*.cl` to match live snippets.
-- Update `.claude/network.md` and `.claude/tree_growth_plan.md` to document the physics pipeline (new attribs, new kernels, force-scope policy, arc-length spawning). Update `project_biogrowth.md` memory.
+- Update `doc/network.md` and `doc/biogrowth-plan.md` to document the physics pipeline (new attribs, new kernels, force-scope policy, arc-length spawning). Update `project_biogrowth.md` memory.
 
 **Commit as** `refactor: physics cleanup, docs`.
 
@@ -217,13 +217,13 @@ Live code (AppData\Temp\*, current session prefixes — will change on reboot):
 - `47_grow_kernelcode.cl` → rename to `integrate` — full rewrite
 - `40_cull_kernelcode.cl` — attractor stall only (dead-tip cull tried and reverted)
 - `37_grid_count_kernelcode.cl`, `39_grid_scatter_kernelcode.cl`, `38_prefix_sum_snippet.vfl` — drop is_arrived filter and the `grid_dirty` early-return
-- `48_grid_dirty_snippet.vfl` — **delete the node** (see [grid_dirty.md](./grid_dirty.md))
+- `48_grid_dirty_snippet.vfl` — **delete the node** (see [optimization.md](./optimization.md))
 - `61_set_grid_dirty_snippet.vfl` (outside solver) — **delete the node**
 
 Real files:
-- `d:/SPEC/BioGrowth/hou/scripts/ocl/include/tree_growth.cl` — drop `TG_DIR_SCALE` to 1e4, add force-contract doc comment
+- `d:/SPEC/BioGrowth/hou/scripts/ocl/include/biogrowth.cl` — drop `BG_DIR_SCALE` to 1e4, add force-contract doc comment
 - `d:/SPEC/BioGrowth/hou/scripts/ocl/sop/*.cl` — tracking copies, sync after live code stabilizes
-- `.claude/network.md`, `.claude/tree_growth_plan.md`, `.claude/todo.md` — post-refactor updates
+- `doc/network.md`, `doc/biogrowth-plan.md`, `doc/todo.md` — post-refactor updates
 
 Solver spare parms to add/promote:
 - `damping` (float, default 2.0)

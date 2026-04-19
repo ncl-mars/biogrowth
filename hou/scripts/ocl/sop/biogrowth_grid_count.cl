@@ -1,4 +1,4 @@
-#include "$HIP/scripts/ocl/include/tree_growth.cl"
+#include "$HIP/scripts/ocl/include/biogrowth.cl"
 
 #bind point &P float3
 #bind point is_tree_node int read
@@ -15,11 +15,11 @@
     if (@is_tree_node < 0.5) return;
 
     int3 gres  = convert_int3(@grid_res);
-    int3 coord = tg_cell_coord(@P, @grid_min, @cell_size);
+    int3 coord = bg_cell_coord(@P, @grid_min, @cell_size);
 
-    if (!tg_cell_valid(coord, gres)) return;
+    if (!bg_cell_valid(coord, gres)) return;
 
-    int cell_lin = tg_cell_linear(coord, gres);
+    int cell_lin = bg_cell_linear(coord, gres);
     __global int* counts = (__global int*)@cell_count.data;
     atomic_inc(&counts[cell_lin]);
 }
