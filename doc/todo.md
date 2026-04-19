@@ -6,6 +6,10 @@ Branch: `feature/vdb-constraints`. Current plan lives in [vdb-constraints.md](vd
 
 Answer the three open questions at the bottom of that doc (gradient support, input routing, strength viz), then start Stage 0: `vdb.cl` helper + no-op contributor node in the chain.
 
+## Then: Vigor + lateral branching
+
+Branch: `feature/vigor` (to be cut from `develop` after VDB constraints land). Plan in [vigor.md](vigor.md). Two coupled mechanisms gated on `i@split_depth` (bifurcations only): depth-cycled grid participation filter + `lateral_pressure` accumulator that sprouts laterals when it crosses a depth-scaled threshold. Sequenced after VDB constraints so the environmental-response layer is stable before layering in a qualitatively new growth behaviour (frontier-only → frontier + reactive interior).
+
 ## Then: Phase 3 — Post-sim meshing
 
 Taper radius per node + Sweep SOP meshing (outside the solver). See `vdb-constraints.md` "Phase 3 (out of scope)" section.

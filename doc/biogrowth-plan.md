@@ -254,7 +254,8 @@ End-to-end on the sim timeline:
 - **Wander force** (persistent random walk for organic S-curves).
 - **Flocking** between nearby tips (branches gently avoid each other without self-collision VDB).
 - **Arrive / pursue** steering for animated targets (ties into animated-attractors direction).
-- **VDB spatial tropism / obstacle / surface / density / light** — resume the original `feature/vdb-constraints` plan on top of this physics model; each becomes a force-contributor OCL node in a chain between `attract` and `integrate`.
+- **VDB spatial tropism / obstacle / surface / density / light** — resume the original `feature/vdb-constraints` plan on top of this physics model; each becomes a force-contributor OCL node in a chain between `attract` and `integrate`. (Avoid + collision landed 2026-04-19 as inlined stages of `integrate`; Stages 2–4 surface-project / density / photo pending.)
+- **Vigor + lateral branching** — introduces `i@split_depth` (bifurcations only), a depth-cycled grid-participation filter, and a `lateral_pressure` accumulator that lets interior nodes sprout laterals when crossed a depth-scaled threshold. Produces an emergent heading region (frontier dominates, interior quiescent) from horticultural *vigor*. Scheduled after VDB constraints complete. See [vigor.md](./vigor.md).
 
 ### Mechanical Deformation — Downstream Pass (not part of the SCA solver)
 
