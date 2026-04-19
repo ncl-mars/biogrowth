@@ -15,22 +15,49 @@ Violating (1) wastes writes; violating (2) produces magnitude blow-up near stron
 
 ## Contributors
 
-### 1. Collision SDF — *repulsion with per-region strength*
-**Inputs:** two scalar VDBs on the bus, `collision_sdf` (negative inside, positive outside) and `collision_weight` (per-region strength modulation).
-**Kernel:** for each tip, sample SDF value + gradient at `P`. If `sdf < collision_range`, emit outward force modulated by the sampled weight:
+### 1. Avoid + Collision — *soft anticipation + hard resolver on one SDF*
+
+Surface behaviour is split across two nodes with different responsibilities, reading the same `collision_sdf`:
+
+**1a. `avoid`** (soft, pre-integrate, writes `acc_*`).
+**Inputs:** `collision_sdf` + `avoid_weight` from the **collision bus** (solver Input 3).
+**Kernel:** for each tip, if `sdf < avoid_range` AND the tip is moving into the surface (`dot(velocity, n) < 0`):
 ```
-dir     = normalize(grad_sdf)                       // outward
-falloff = 1 - smoothstep(0, collision_range, sdf)   // 1 at surface, 0 at range
-scale   = collision_strength × falloff × sample(collision_weight)
+n       = normalize(grad_sdf)                   // outward
+vn      = dot(velocity, n)                      // signed approach speed
+r       = velocity - 2·vn·n                     // reflect v across surface
+dir     = normalize(r)                          // steer along reflection
+falloff = 1 - smoothstep(0, avoid_range, sdf)   // 1 at surface, 0 at range
+scale   = avoid_strength × falloff × sample(avoid_weight)
 acc_*  += dir × scale
 ```
-**Parms:** `collision_strength` (float), `collision_range` (float — distance at which repulsion begins).
+**Parms:** `avoid_strength`, `avoid_range`.
+**Why reflect velocity instead of pushing along the normal:** a pure normal push drives head-on tips straight back (counterproductive — just stops growth) and over-pushes grazing tips. The velocity-reflection direction bends motion naturally along the wall: head-on → full reversal; oblique → smooth deflection; grazing → nearly no change. Mirrors the geometry of the hard `collision` rebound but applied as a soft force over a wider band.
+**Why this exists alongside hard collision:** a force field can't *guarantee* non-penetration — a fast tip on a low `avoid_strength` will still punch through. `avoid` gives smooth anticipatory curving; `collision` is the authoritative last-word resolver for whatever the soft force didn't catch.
 
-**Upstream authoring (unified-SDF pattern):** multiple logical colliders combine *outside* the solver into two VDBs. No DOP wrapping, no kernel duplication, unbounded collider count:
+**1b. `collision`** (hard, post-integrate, edits `P` / `velocity` / `arc_since_spawn`).
+**Inputs:** `collision_sdf` + `response_type` from the collision bus.
+**Kernel:** if `sdf < surface_band`:
+```
+n    = normalize(grad_sdf)
+push = surface_band - sdf                       // >= 0
+P               += n × push                     // snap out
+arc_since_spawn -= push                         // teleport isn't traveled distance
+type = round(sample(response_type))             // 0=none, 1=stop, 2=slide, 3=rebound
+if type != 0 and dot(v, n) < 0:
+  if type == 1:  v  = 0
+  if type == 2:  v  = (v - dot(v,n)*n) × (1 - friction)
+  if type == 3:  v  = (v - 2*dot(v,n)*n) × restitution
+```
+**Parms:** `surface_band`, `friction`, `restitution`.
+**Why post-integrate:** snapping `P` mid-contributor-chain would corrupt downstream force samples (they'd see the post-snap position against the pre-snap velocity). Running after integrate makes it authoritative — it's the last word on where the tip ends the frame.
+
+**Upstream authoring (unified-SDF pattern).** Multiple logical colliders combine *outside* the solver into VDBs on the collision bus. No DOP wrapping, unbounded collider count:
 - `collision_sdf` = VDB Combine (min / union) of every collider SDF.
-- `collision_weight` = scalar VDB covering the same domain. Uniform response: constant 1. Per-region variation: paint, voronoi-key by collider id, noise, keyframe animation. Fast to compute upstream (OCL-friendly) and bakable.
+- `avoid_weight` = scalar VDB for soft-force modulation. Uniform: constant 1. Per-region: paint, voronoi-key, noise.
+- `response_type` = scalar VDB encoding `{0,1,2,3}` (none/stop/slide/rebound) keyed by collider region. Authored via voronoi + attribute transfer or a switch per SDF primitive before the Combine.
 
-**Why first:** single-contributor, easy to verify (tips should curve around a sphere). Unified-SDF pattern also generalizes cleanly: the same two-VDB bus can host Phase 3 self-collision by compositing the swept-tubes proxy SDF into `collision_sdf` upstream.
+**Why first:** single conceptual feature (avoid+collision), easy to verify (tips curve around a sphere, don't penetrate it, slide along a plane). Unified-SDF pattern also generalizes cleanly: Phase 3 self-collision composites the swept-tubes proxy SDF into `collision_sdf` upstream.
 
 ### 2. Surface-project — *attract to isosurface*
 **Input:** SDF VDB (reuse or separate — parm-bound).
@@ -70,17 +97,24 @@ acc_* += dir × photo_strength
 ## Cross-cutting
 
 ### VDB binding in SOP OCL
-Houdini binds volumes with `#bind volume name float[3] read`. Sampling with `vdb_sample_vec(volume, P)` or the scalar equivalent. Gradient: check if the OCL runtime exposes `vdb_sample_gradient` — if not, fall back to central differences (6 samples per tip, more expensive but fine).
+`#bind vdb <name> float input=N read` (scalar) or `float3` (vector). **Not `#bind volume`** — that's for native Houdini volumes. Sampling: `@name.worldSample(P)` and `@name.worldGradient(P)` (native, cnanovdb-backed). No central-diff fallback needed.
 
 ### Node placement
-Inside solver, insert contributors between `attract` and `integrate`:
+Inside solver:
 ```
-... → attract → [collision] → [surface] → [density] → [photo] → integrate → ...
+... → attract → [avoid] → [surface] → [density] → [photo] → integrate → [collision] → cull → ...
 ```
-Order is commutative; visual ordering is for clarity only. Each node has its own strength parm so any contributor can be zeroed to disable.
+Soft contributors (pre-integrate, writing `acc_*`) are commutative — visual ordering is clarity only. The hard `collision` resolver runs after `integrate` because it directly edits `P`/`velocity`, which would corrupt soft samples if interleaved.
 
 ### Input routing
-VDBs enter the solver via additional inputs (Input 3+) or `Object Merge` from outside. Prefer Object Merge — keeps the solver wiring clean and lets VDBs change per-frame without re-wiring.
+Three solver inputs:
+Solver inputs are 0-based (matches Houdini):
+- **Input 0** — seed (one-shot, frame-1).
+- **Input 1** — streaming attractors (sim feedback).
+- **Input 2** — constraints bus (soft force VDBs). Imported inside the solver via `import_constraints` Object Merge (`opinputpath("../", 2)`).
+- **Input 3** — collision bus (`collision_sdf` + `response_type` + `avoid_weight`). Imported via `import_collision` Object Merge (`opinputpath("../", 3)`).
+
+VDB buses never enter sim feedback — they're read-only secondary inputs, matching DOP FLIP/MPM conventions. `avoid` binds the collision bus (not the constraints bus) because it reads the same physical SDF as `collision`.
 
 ### Performance
 - One VDB sample per tip per contributor (maybe +6 for central-diff gradient) — cheap vs. attract's 27-cell search.
@@ -88,14 +122,15 @@ VDBs enter the solver via additional inputs (Input 3+) or `Object Merge` from ou
 
 ## Staging
 
-### Stage 0 — plumbing
-- Add a `vdb_sample` helper to `biogrowth.cl` (or a new `vdb.cl` include) wrapping `#bind volume` access patterns and the central-diff gradient. Document the force-contract reminder at the top.
-- Verify a trivial "no-op contributor" node compiles and runs in the solver chain (reads a VDB, atomic-adds zero into `acc_*`). Proves routing works.
+### Stage 0 — plumbing ✅ landed 2026-04-19
+- `biogrowth_vdb_probe.cl` no-op contributor proved the chain end-to-end.
+- Confirmed `#bind vdb` (not `#bind volume`); `worldSample` / `worldGradient` work.
 
-### Stage 1 — collision
-- Build `collision` OCL node. Single sphere SDF test.
-- Promote `collision_strength` + `collision_range` as solver spare parms.
-- Verify: tips curve around sphere; no tip's `P` ends up inside the SDF (except transiently during a high-step frame).
+### Stage 1 — avoid + collision ✅ landed 2026-04-19
+- **`avoid`** (soft, pre-integrate): SDF-anticipation repulsion with `avoid_weight` per-region shaping. Parms `avoid_strength`, `avoid_range`.
+- **`collision`** (hard, post-integrate): position snap on `sdf < surface_band`, `arc_since_spawn` correction, velocity response dispatched by `response_type` VDB (0 none / 1 stop / 2 slide / 3 rebound). Parms `surface_band`, `friction`, `restitution`.
+- Both read `collision_sdf` from solver Input 3 (collision bus).
+- Verify: tips curve around sphere; never end frame with `sdf < 0`; slide along a plane.
 
 ### Stage 2 — surface-project
 - Build `surface` OCL node reusing the SDF input.

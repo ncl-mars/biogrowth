@@ -15,26 +15,28 @@ Single geometry stream inside the solver — tree nodes and attractors stay merg
 ## Outside the solver (setup)
 
 ```
-   [Add: root_pt]                              [Box: attractor_bounds]
-         |                                              |
-   [Attribute Wrangle: set_seed]               [Points from Volume: scatter]
-         |    P, is_tree_node=1,                        |
-         |    is_attractor=0, is_tip=1,         [Attribute Wrangle: set_attractor]
-         |    velocity={0,0,0},                         |
-         |    arc_since_spawn=0,                 [switchif1]  <-- frame-1 gate:
-         |    att_*=0, acc_*=0, active=1, ...     $SF==1 only (temporary)
-         v                                              v
-       (input 1)                                    (input 2)
-           \                                           /
-            \                                         /
-             [SOP Solver: biogrowth]
-                       |
-                 [split_attractors]
-                       |         |
-               [attractors_rest]  [tree_nodes]
+ [Add: root_pt]          [Box: attractor_bounds]    [VDB Combine: union]   [VDB Combine: union]
+       |                         |                          |                       |
+ [AW: set_seed]          [PtsFromVol: scatter]    [constraints bus]       [collision bus]
+       |                         |                  soft force VDBs      collision_sdf +
+       |                  [AW: set_attractor]      (future: surface,     response_type +
+       |                         |                  density, photo)      avoid_weight
+       |                  [switchif1]  <-- $SF==1
+       |                         |
+       v                         v                         v                       v
+   (input 0)                (input 1)                  (input 2)               (input 3)
+       \______________________\_|_/______________________/_______________________/
+                                 |
+                         [SOP Solver: biogrowth]
+                                 |
+                          [split_attractors]
+                            |           |
+                   [attractors_rest]  [tree_nodes]
 ```
 
-**Note on `switchif1` (frame-1 attractor gate).** Temporary bootstrap. The pipeline already supports streaming attractors via `merge_new_attractors` — each frame, Input 2 of the solver is merged in, so in principle new attractors can appear on any frame. The switchif currently clamps this to `$SF == 1` for a one-shot scatter. Relaxing the gate (or replacing Input 2 with an animated source) is how time-additive attractor animation lands. When that happens: if the upstream animated source can re-emit the same point, a dedup step belongs upstream of merge (the solver does not dedup).
+Indexing: 0-based throughout this doc (matches Houdini's native convention — `opinputpath("../", N)` and the solver's spare-input indices).
+
+**Note on `switchif1` (frame-1 attractor gate).** Temporary bootstrap. The pipeline already supports streaming attractors via `merge_new_attractors` — each frame, Input 1 of the solver is merged in, so in principle new attractors can appear on any frame. The switchif currently clamps this to `$SF == 1` for a one-shot scatter. Relaxing the gate (or replacing Input 1 with an animated source) is how time-additive attractor animation lands. When that happens: if the upstream animated source can re-emit the same point, a dedup step belongs upstream of merge (the solver does not dedup).
 
 ---
 
@@ -44,24 +46,28 @@ Single geometry stream inside the solver — tree nodes and attractors stay merg
 [Prev_Frame]     [Object Merge: attractors]   opinputpath("../", 1)
       \                  /
        \                /
-       [Merge: merge_new_attractors]                  [Object Merge: import_vdbs]
-              |                                          opinputpath("../", 2)
-       [Attribute Wrangle: grid_bounds]                         |
-              |                                                 |
-       [OpenCL: grid_count]                                     |
-              |                                                 |
-       [Attribute Wrangle: prefix_sum]                  (VDB bus — read-only)
-              |                                                 |
-       [OpenCL: grid_scatter]                                   |
-              |                                                 |
-       [OpenCL: attract]                                        |
-              |                                                 |
-       [OpenCL: vdb_collision]  ←──────── input 1 ───────────────
-              |                                                 |
-       [OpenCL: integrate]                                      |
-              |                                                 :
-       [OpenCL: cull]                                   (future contributors
-              |                                         also wire input 1 here)
+       [Merge: merge_new_attractors]     [OM: import_constraints]  [OM: import_collision]
+              |                           opinputpath("../", 2)    opinputpath("../", 3)
+       [Attribute Wrangle: grid_bounds]            |                        |
+              |                                    |                        |
+       [OpenCL: grid_count]                        |                        |
+              |                                    |                        |
+       [Attribute Wrangle: prefix_sum]     (constraints bus)         (collision bus)
+              |                                    |                        |
+       [OpenCL: grid_scatter]                      |                        |
+              |                                    |                        |
+       [OpenCL: attract]                           |                        |
+              |                                    |                        |
+       [OpenCL: avoid]  ←──── input 1 ─────────┤                        |
+              |                                    |                        |
+       (future soft contributors wire input 1 here — surface, density, photo)
+              |                                                             |
+       [OpenCL: integrate]                                                  |
+              |                                                             |
+       [OpenCL: collision]  ←──────── input 1 ──────────────────────────
+              |
+       [OpenCL: cull]
+              |
        [Attribute Wrangle: topology]
               |
        [Group Expression: del_unactive1]   group "del" = @active==0
@@ -73,10 +79,18 @@ Single geometry stream inside the solver — tree nodes and attractors stay merg
              OUT
 ```
 
-Order note: `integrate → cull → topology`. Integrate must finish writing `P` before cull reads it for attractor distances. Topology runs last so interior-branch reads of `att_*` happen after integrate (which only resets `att_*` for tips — interior accumulators survive). Swapping `cull ↔ topology` would also work; the live order (cull before topology) means cull sees pre-spawn state, which is fine because new children spawn at parent's `P` and aren't in the pre-built grid anyway.
+Order note: `integrate → collision → cull → topology`. Integrate must finish writing `P`/`velocity` before `collision` resolves surface penetration. Cull reads post-resolve `P` for attractor distances. Topology runs last so interior-branch reads of `att_*` happen after integrate (which only resets `att_*` for tips — interior accumulators survive).
+
+**Four solver inputs (0-based, matches Houdini).**
+- **Input 0** — seed (one-shot, frame-1).
+- **Input 1** — streaming attractors (sim feedback path via `merge_new_attractors`).
+- **Input 2** — constraints bus (soft force VDBs; `avoid` today, future `vdb_surface` / `vdb_density` / `vdb_photo`). Read-only.
+- **Input 3** — collision bus (hard SDF resolver). `collision_sdf` + `response_type` + `avoid_weight` VDBs. Read-only.
+
+Two separate buses because the semantics differ: constraints compose freely as forces (pre-integrate `acc_*` atomic-adds); collision is authoritative and post-integrate (directly edits `P`/`velocity`). Keeping them on distinct inputs avoids accidentally routing a collision SDF into a soft-force node or vice versa.
 
 ### merge_new_attractors
-Combines prev-frame geometry (tree nodes + surviving attractors) with the Input 2 attractor set. Only merges on frame 1 via Switch-If (`$SF == 1`) outside the solver.
+Combines prev-frame geometry (tree nodes + surviving attractors) with the Input 1 attractor set. Only merges on frame 1 via Switch-If (`$SF == 1`) outside the solver.
 
 ### grid_bounds (Attribute Wrangle, detail)
 `getbbox_min(0) / getbbox_max(0)` over all points, expand by `pad = cell_size` (`cell_size = perception_radius`). Derives `v@grid_min`, `v@grid_res`, `f@cell_size`, `i@total_cells`. Reinits `cell_count[]`, `cell_start[]`, `cell_offset[]`, `sorted_idx[]` to zero-filled detail int[] every frame.
@@ -100,18 +114,23 @@ Runs over every point. Skips non-attractors / inactive attractors. For each acti
 
 Attract owns the `att_*` accumulator exclusively. Writes to interior nodes are how classical SCA branching works: the interior node's `att_count` triggers `topology`'s interior-branching path (see below), which spawns a new side-tip at the interior position.
 
-### VDB contributor chain (OpenCL @KERNEL) — reads VDB bus, writes `acc_*`
-Each VDB constraint is its own OCL node between `attract` and `integrate`. Two inputs per node:
-- Input 0: main geometry stream (tree nodes + attractors; defines work-item count).
-- Input 1: VDB bus (read-only, imported from solver Input 3 via `import_vdbs` Object Merge).
+### VDB contributor chain (OpenCL @KERNEL)
+Two classes of VDB nodes, distinguished by when they run and what they write:
 
-Binding: `#bind vdb <name> float input=1 read` (scalar) or `float3` (vector). Not `#bind volume` — that's for native Houdini volumes.
-Sampling: `@<name>.worldSample(P)` and `@<name>.worldGradient(P)` (native, cnanovdb-backed).
-Force contract: skip non-tips → compute `normalized_dir × <name>_strength × optional_weight` → `bg_atomic_add_dir` into `acc_*`. Order in the chain is commutative.
+**Soft contributors (pre-integrate, write `acc_*`).** Between `attract` and `integrate`. Inputs: Input 0 = main geometry (work-item count), Input 1 = constraints bus (solver Input 2 via `import_constraints` Object Merge). Binding: `#bind vdb <name> float input=1 read` (scalar) or `float3` (vector). Sampling: `@<name>.worldSample(P)` / `@<name>.worldGradient(P)` (cnanovdb-backed). Force contract: skip non-tips → compute `normalized_dir × <name>_strength × optional_weight` → `bg_atomic_add_dir` into `acc_*`. Order is commutative.
 
-**Live contributors:**
+**Hard resolver (post-integrate, edits `P`/`velocity`/`arc_since_spawn`).** Between `integrate` and `cull`. Input 0 = main geometry, Input 1 = collision bus (solver Input 3 via `import_collision` Object Merge). Not a force contributor — reads post-integrate `P`, snaps it back along the outward normal if penetrated, applies velocity response.
 
-**vdb_collision** — SDF repulsion with per-region strength. Binds two VDBs from the bus: `collision_sdf` (unified SDF — union all colliders upstream via VDB Combine) and `collision_weight` (scalar modulation field — constant 1 for uniform response, painted/keyed for variable). When `sdf < collision_range`, pushes outward along `grad_sdf` with scale `collision_strength × (1 - smoothstep(0, collision_range, sdf)) × sample(collision_weight)`. Parms: `collision_strength`, `collision_range`. N colliders → 1 kernel (no DOP wrapping).
+**Live nodes:**
+
+**avoid** (soft, pre-integrate). Reads `collision_sdf` from the collision bus (same SDF the hard resolver uses — soft-anticipates what collision will enforce) plus `avoid_weight` for per-region shaping. When `sdf < avoid_range` AND `dot(velocity, n) < 0` (tip moving into surface): emits force along `normalize(reflect(velocity, n))` scaled by `avoid_strength × (1 - smoothstep(0, avoid_range, sdf)) × sample(avoid_weight)`. Reflecting velocity (rather than pushing along the raw normal) steers head-on approaches backward but oblique approaches *along* the wall — natural deflection vs. dead-stop. **Note:** binds `input=1` but the Object Merge feeding Input 1 on this node pulls solver Input 3 (collision bus) — that's deliberate; avoid and collision read the same physical SDF.
+
+**collision** (hard, post-integrate). Binds `collision_sdf` + `response_type` from the collision bus. When `sdf < surface_band`: snap `P` outward along `normalize(grad_sdf)` by `(surface_band - sdf)`, subtract that push from `arc_since_spawn` (teleported distance isn't traveled), then dispatch on `response_type` sampled at the snap point:
+- `0` none — position snap only (physics continues along the wall via next-frame `avoid`).
+- `1` stop — zero velocity.
+- `2` slide — remove normal component, scale tangent by `(1 - friction)`.
+- `3` rebound — reflect velocity across the normal, scale by `restitution`.
+Parms: `surface_band`, `friction`, `restitution`. Multi-collider: union SDFs via VDB Combine upstream; author `response_type` as a voxelized int-map (0/1/2/3) keyed by collider.
 
 ### integrate (OpenCL @KERNEL) — replaces the old `grow`
 Runs over every point. Early return on `is_tree_node < 0.5` OR `is_tip < 0.5`. **Interior nodes never move.**

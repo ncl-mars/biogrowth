@@ -1,37 +1,36 @@
 #include "$HIP/scripts/ocl/include/biogrowth.cl"
 
 // ---------------------------------------------------------------------------
-// VDB collision — repulsion contributor with per-region strength modulation.
+// collision — post-integrate hard surface resolver.
 //
-// Samples a unified SDF (negative inside, positive outside) plus a scalar
-// weight VDB authored upstream. Emits outward force that ramps up as tips
-// approach the surface, zero past collision_range, scaled by the sampled
-// per-region weight.
+// Runs AFTER integrate. If the tip has crossed the surface (sdf < 0) or
+// sits inside the thin `surface_band`, snap P back along the outward
+// normal and apply a velocity response:
+//   type 0 : none    — position snap only (physics keeps moving along the wall)
+//   type 1 : stop    — zero velocity (tip sticks)
+//   type 2 : slide   — remove normal component, scale tangent by (1 - friction)
+//   type 3 : rebound — reflect velocity across the normal, scale by restitution
 //
-//   dir     = normalize(grad_sdf)                         // points outward
-//   falloff = 1 - smoothstep(0, collision_range, sdf)     // 1 at surface, 0 at range
-//   scale   = collision_strength * falloff * sample(collision_weight)
-//   acc_*  += dir * scale
+// Response type is sampled per-voxel from `response_type` on the collision
+// bus (solver Input 3) so different colliders can carry different behaviors.
 //
-// Upstream authoring pattern (any number of logical colliders, one kernel):
-//   - Union all collider SDFs into one `collision_sdf` (VDB Combine, min / union).
-//   - Author one `collision_weight` scalar VDB covering the same domain.
-//     Uniform response: constant 1. Per-region: paint / voronoi-key / noise.
-//   - Both live on the VDB bus (solver Input 3 → import_vdbs).
+// Arc correction: the position snap teleports the tip by (surface_band - sdf)
+// along the normal. That teleport is NOT traveled distance, so subtract it
+// from arc_since_spawn to keep topology's spawn rhythm honest.
 // ---------------------------------------------------------------------------
 
-#bind point  &P               float3
-#bind point   is_tree_node    int    read
-#bind point   is_tip          int    read
-#bind point  &acc_ix          int
-#bind point  &acc_iy          int
-#bind point  &acc_iz          int
+#bind point  &P                 float3
+#bind point   is_tree_node      int   read
+#bind point   is_tip            int   read
+#bind point  &velocity          float3
+#bind point  &arc_since_spawn   float
 
-#bind vdb    collision_sdf    float  input=1 read
-#bind vdb    collision_weight float  input=1 read
+#bind vdb    collision_sdf      float input=1 read
+#bind vdb    response_type      float input=1 read
 
-#bind parm collision_strength float val=1.0
-#bind parm collision_range    float val=0.1
+#bind parm surface_band float val=0.0
+#bind parm friction     float val=0.3
+#bind parm restitution  float val=0.5
 
 @KERNEL
 {
@@ -39,16 +38,29 @@
     if (@is_tip       < 0.5) return;
 
     float sdf = @collision_sdf.worldSample(@P);
-    if (sdf >= @collision_range) return;       // outside influence band
+    if (sdf >= @surface_band) return;
 
-    float3 grad    = @collision_sdf.worldGradient(@P);
-    float3 dir     = bg_safe_normalize(grad);
-    float  falloff = 1.0f - smoothstep(0.0f, @collision_range, sdf);
-    float  wsample = @collision_weight.worldSample(@P);
-    float3 force   = dir * (@collision_strength * falloff * wsample);
+    float3 n = bg_safe_normalize(@collision_sdf.worldGradient(@P));
 
-    __global int* adx = (__global int*)@acc_ix.data;
-    __global int* ady = (__global int*)@acc_iy.data;
-    __global int* adz = (__global int*)@acc_iz.data;
-    bg_atomic_add_dir(adx, ady, adz, get_global_id(0), force);
+    // Position snap: push outward so sdf(P) ≈ surface_band.
+    float push = @surface_band - sdf;           // >= 0
+    @P.set(@P + n * push);
+    @arc_since_spawn.set(@arc_since_spawn - push);
+
+    int type = (int)round(@response_type.worldSample(@P));
+    if (type == 0) return;
+
+    float3 v  = @velocity;
+    float  vn = dot(v, n);
+    if (vn >= 0.0f) return;                     // already moving away
+
+    if (type == 1) {
+        @velocity.set((float3)(0.0f, 0.0f, 0.0f));
+    } else if (type == 2) {
+        float3 v_t = v - vn * n;
+        @velocity.set(v_t * (1.0f - @friction));
+    } else if (type == 3) {
+        float3 v_r = v - 2.0f * vn * n;
+        @velocity.set(v_r * @restitution);
+    }
 }
