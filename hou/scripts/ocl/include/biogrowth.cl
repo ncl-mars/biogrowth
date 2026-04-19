@@ -9,13 +9,11 @@ inline float3 bg_safe_normalize(float3 v) {
     return v * rsqrt(dot(v, v) + 1e-12f);
 }
 
-
 // ---------------------------------------------------------------------------
 // Uniform grid helpers
 // cell_size = perception_radius
 // Neighbor search is always +-1 in each dim (27 cells), covers any radius <= cell_size
 // ---------------------------------------------------------------------------
-
 inline int3 bg_cell_coord(float3 pos, float3 grid_min, float cell_size) {
     return convert_int3(floor((pos - grid_min) / cell_size));
 }
@@ -31,7 +29,6 @@ inline int bg_cell_valid(int3 coord, int3 grid_res) {
         && coord.y >= 0 && coord.y < grid_res.y
         && coord.z >= 0 && coord.z < grid_res.z;
 }
-
 
 // ---------------------------------------------------------------------------
 // Fixed-point scale for atomic float3 accumulation.(OpenCL 1.2 — int atomics only)

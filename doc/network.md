@@ -84,7 +84,9 @@ Order note: `attract → [soft contributors] → integrate → cull → topology
 - **Input 2** — constraints bus (soft force VDBs; `avoid` today, future `vdb_surface` / `vdb_density` / `vdb_photo`). Read-only.
 - **Input 3** — collision bus (hard SDF resolver). `collision_sdf` + `response_type` + `avoid_weight` VDBs. Read-only.
 
-Two separate buses because the semantics differ: constraints compose freely as forces (pre-integrate `acc_*` atomic-adds); collision is authoritative and post-integrate (directly edits `P`/`velocity`). Keeping them on distinct inputs avoids accidentally routing a collision SDF into a soft-force node or vice versa.
+Two separate buses because the semantics differ: constraints compose freely as forces (pre-integrate `acc_*` atomic-adds); collision is authoritative and applied inline during integrate (stages 2 and 4). Keeping them on distinct inputs avoids accidentally routing a collision SDF into a soft-force node or vice versa.
+
+**The buses are never combined inside the solver.** Each kernel that needs a VDB wires its own Input N to the appropriate bus's dedicated Object Merge (`import_constraints` for the soft-force bus, `import_collision` for the hard SDF bus). A kernel needing both would take two inputs — Input 1 from one OM, Input 2 from the other — not a single merged bus. Today only `integrate` consumes a VDB bus (collision, via `import_collision`); future `surface` / `density` / `photo` contributors will consume the constraints bus via `import_constraints`.
 
 ### merge_new_attractors
 Combines prev-frame geometry (tree nodes + surviving attractors) with the Input 1 attractor set. Only merges on frame 1 via Switch-If (`$SF == 1`) outside the solver.
