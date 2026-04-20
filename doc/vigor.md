@@ -72,11 +72,16 @@ Both kernels must apply the *exact same* predicate: `grid_scatter` uses the offs
 
 An interior node (`is_tip == 0`) accumulates `acc_*` force from attract each frame it's grid-eligible. When the magnitude of its accumulated pull crosses a depth-scaled threshold, it sprouts a lateral tip.
 
-**Accumulation state.** Introduce `f@lateral_pressure` on every tree node, increments in the integrator's interior-node branch:
+**Accumulation state.** Introduce `f@lateral_pressure` on every tree node, incremented by a dedicated `vigor_accumulate` OCL kernel placed between `integrate` and `topology`:
 ```
-lateral_pressure += length(shared_force) * dt
+signal = bg_decode_dir(att_ix, att_iy, att_iz)   // RAW attract sum, no averaging
+lateral_pressure += length(signal) * dt
 ```
-(where `shared_force = bg_decode_dir(acc_ix, acc_iy, acc_iz)`; does *not* average by acc_count — we want total pull pressure, not mean direction.)
+The accumulation must run in its own kernel (not inside integrate) because integrate's `is_tip<0.5` early-return is load-bearing — topology's classical SCA interior-branching path reads interior `att_*` after integrate, so integrate cannot touch non-tip state. The new kernel only *reads* `att_*` and does not reset it; topology's existing path still consumes those accumulators as before. Stage 3 will swap topology's trigger for a `lateral_pressure` threshold and take over the reset.
+
+Signal source is `att_*` (attract's accumulator), not `acc_*`, because soft contributors (surface/density/photo) early-return on `is_tip<0.5` and so write zero to interior `acc_*`. Attract is the only writer to interior accumulators today.
+
+No averaging by `att_count`: a node picked by more attractors legitimately *should* heat up faster — that's the "hotspot deserves to branch" intent.
 
 **Threshold — vigor curve.**
 ```
@@ -135,15 +140,13 @@ A deep node only gets grid-eligible every N frames, so its `acc_*` is zero on no
 - Same guard as `grid_count` (must agree with the counts laid out by prefix_sum).
 
 ### `integrate`
-- After decoding `shared_force = bg_decode_dir(@acc_ix, @acc_iy, @acc_iz)`, before resetting `acc_*`:
-  ```cl
-  // Vigor accumulation (interior nodes only)
-  if (@is_tip < 0.5) {
-      @lateral_pressure.set(@lateral_pressure + length(shared_force) * @TimeInc);
-      @last_acc_force.set(shared_force);
-  }
-  ```
-- (No change to the existing 5-stage fused kernel otherwise.)
+- **Unchanged.** Its `is_tip<0.5` early-return is load-bearing for classical SCA interior-branching (topology consumes interior `att_*` after integrate). Moved the vigor bookkeeping to its own kernel (below).
+
+### `vigor_accumulate` (new kernel, between integrate and topology)
+- File: `hou/scripts/ocl/sop/biogrowth_vigor_accumulate.cl`.
+- Runs over all points; filters on `is_tree_node && !is_tip && att_count>0`.
+- Reads raw attract sum from `att_*` (no averaging, no reset), writes `lateral_pressure += |signal|*dt` and `last_acc_force = signal`.
+- Pipeline: `… integrate → vigor_accumulate → topology → …`.
 
 ### `topology`
 - Existing arc-length tip-spawn rule unchanged.
@@ -196,9 +199,9 @@ A deep node only gets grid-eligible every N frames, so its `acc_*` is zero on no
 - **Commit as** `feat(vigor): depth-cycled grid participation filter`.
 
 ### Stage 2 — vigor accumulation
-- Integrate writes `lateral_pressure` and `last_acc_force` on interior nodes.
-- No topology change yet; just observe `lateral_pressure` building up on interior segments near attractors.
-- Verify: plotting `lateral_pressure` as point color should show hot interior segments near live attractors, cold ones far from attractors.
+- Add `vigor_accumulate` OCL kernel between `integrate` and `topology`. Reads interior `att_*`, writes `lateral_pressure` and `last_acc_force`. Does not reset `att_*`.
+- No integrate change. No topology change. Classical SCA interior-branching still fires as before.
+- Verify: plotting `lateral_pressure` as point color should show hot interior segments near live attractors, cold ones far from attractors. Deep nodes heat up slower thanks to the Stage 1 grid duty-cycle.
 - **Commit as** `feat(vigor): lateral pressure accumulation on interior nodes`.
 
 ### Stage 3 — lateral branching
