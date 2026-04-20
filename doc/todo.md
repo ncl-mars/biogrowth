@@ -1,20 +1,17 @@
 # TODO
 
-## Next: VDB constraints (Phase 2)
+## Landed
 
-Branch: `feature/vdb-constraints`. Current plan lives in [vdb-constraints.md](vdb-constraints.md) (force-contributor chain on the physics model — each constraint atomic-adds into the shared `acc_*` accumulator between `attract` and `integrate`).
+- **VDB constraints** (feature/vdb-constraints, 2026-04-19/20): Stage 1 avoid+collision fused into integrate, Stages 2–4 surface / density / photo as plugin contributors. Plan in [vdb-constraints.md](vdb-constraints.md).
+- **Vigor** (feature/vigor, 2026-04-20): depth-cycled grid filter + pressure-gated lateral branching. Plan in [vigor.md](vigor.md).
 
-Answer the three open questions at the bottom of that doc (gradient support, input routing, strength viz), then start Stage 0: `vdb.cl` helper + no-op contributor node in the chain.
+## Next: Phase 3a — self-collision (inside solver)
 
-## Then: Vigor + lateral branching
+`self_collide` OCL contributor — per-tip 27-cell nearest-node repulsion with short-hop ancestor exclusion via `parent_id`. Replaces the earlier Sweep→voxelize→feedback-VDB approach (too heavy, per-frame stale). Branch radius attribute driven by taper, shared with downstream Sweep.
 
-Branch: `feature/vigor` (to be cut from `develop` after VDB constraints land). Plan in [vigor.md](vigor.md). Two coupled mechanisms gated on `i@split_depth` (bifurcations only): depth-cycled grid participation filter + `lateral_pressure` accumulator that sprouts laterals when it crosses a depth-scaled threshold. Sequenced after VDB constraints so the environmental-response layer is stable before layering in a qualitatively new growth behaviour (frontier-only → frontier + reactive interior).
+## Then: Phase 3b — meshing (outside solver)
 
-## Then: Phase 3 — Self-collision + meshing
-
-Inside-solver: `self_collide` OCL contributor — per-tip 27-cell nearest-node repulsion with short-hop ancestor exclusion via `parent_id`. Replaces the earlier Sweep→voxelize→feedback-VDB approach (too heavy, per-frame stale). Branch radius attribute driven by taper, shared with downstream Sweep.
-
-Outside-solver: taper radius per node + Sweep SOP meshing → tubes. See `vdb-constraints.md` "Phase 3 (out of scope)" section.
+Taper radius per node + Sweep SOP meshing → tubes. See `vdb-constraints.md` "Phase 3 (out of scope)" section.
 
 ---
 

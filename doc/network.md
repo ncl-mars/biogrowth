@@ -2,7 +2,7 @@
 
 **Status:** documents the **post-physics-refactor** target state (see [biogrowth-plan.md](./biogrowth-plan.md)). Live code still reflects the pre-refactor direct-step model until Stage 1 ships. Re-verify node names/prefixes against AppData\Temp after each checkpoint.
 
-Last updated: 2026-04-18 (planning pass, pre-Stage 0).
+Last updated: 2026-04-20 (post-vigor landed).
 
 ### Two-era model
 - **Growth era (this network).** SCA solver grows the tree. Only **tips** integrate under physics; interior nodes freeze on losing tip status. Polyline coherence preserved by construction.
@@ -65,6 +65,8 @@ Indexing: 0-based throughout this doc (matches Houdini's native convention — `
               |           (fused: acc_* sum + avoid + Euler + collision)
        [OpenCL: cull]
               |
+       [OpenCL: vigor_accumulate]
+              |           (interior att_* → lateral_pressure + last_acc_force; resets att_*)
        [Attribute Wrangle: topology]
               |
        [Group Expression: del_unactive1]   group "del" = @active==0
@@ -76,7 +78,7 @@ Indexing: 0-based throughout this doc (matches Houdini's native convention — `
              OUT
 ```
 
-Order note: `attract → [soft contributors] → integrate → cull → topology`. Avoid and collision are no longer separate nodes — they're inlined inside `integrate` (see below). Any external soft contributor still sits between `attract` and `integrate` and writes its force into `acc_*`; `integrate` decodes `acc_*` once at the top of its kernel.
+Order note: `attract → [soft contributors] → integrate → cull → vigor_accumulate → topology`. Avoid and collision are no longer separate nodes — they're inlined inside `integrate` (see below). Any external soft contributor still sits between `attract` and `integrate` and writes its force into `acc_*`; `integrate` decodes `acc_*` once at the top of its kernel.
 
 **Four solver inputs (0-based, matches Houdini).**
 - **Input 0** — seed (one-shot, frame-1).
@@ -97,11 +99,13 @@ Combines prev-frame geometry (tree nodes + surviving attractors) with the Input 
 ### grid_count (OpenCL @KERNEL)
 Runs over every point. Skips `is_tree_node < 0.5`. `atomic_inc(cell_count[cell_id])` per qualifying tree node.
 
+**Vigor grid filter.** When `vigor_filter_enable=1`, interior tree nodes are additionally gated by `bg_grid_eligible(split_depth, tick, vigor_depth_cap, vigor_phase_stride)`: depth-N interior nodes enter the grid every `2^min(N, vigor_depth_cap)` frames, with per-depth phase stagger `split_depth × vigor_phase_stride`. Tips always participate. The SAME predicate with the SAME parms must run in `grid_scatter` or cell offsets corrupt.
+
 ### prefix_sum (Attribute Wrangle, detail)
 Serial exclusive prefix sum over `cell_count[]` into `cell_start[]`. Resets `cell_offset[]` to zero.
 
 ### grid_scatter (OpenCL @KERNEL)
-Runs over every point. Skips non-tree-nodes. Claims `sorted_idx[cell_start + cell_offset++] = ptnum` atomically. After this pass, `sorted_idx[]` holds tree-node indices grouped by cell.
+Runs over every point. Skips non-tree-nodes. Applies the same vigor grid filter as `grid_count` (see above) with matching parms. Claims `sorted_idx[cell_start + cell_offset++] = ptnum` atomically. After this pass, `sorted_idx[]` holds tree-node indices grouped by cell.
 
 Grid is rebuilt unconditionally every frame. The previous `grid_dirty` gate was retired with the physics refactor — see [optimization.md](./optimization.md) for the archived mechanism and re-introduction recipe.
 
@@ -155,7 +159,7 @@ Sample `sdf_new = collision_sdf.worldSample(P_new)`. If `sdf_new < surface_band`
   - `3` rebound — `v = (v - 2·vn·n) × restitution`.
 - Velocity response is gated on `vn < 0` (only modify if tip was moving into the surface).
 
-**5. Writeback + reset.** Commit `P_new`, `v`, `arc` to point attributes. Zero `att_*`, `att_count`, `acc_*` for the next frame.
+**5. Writeback + reset.** Commit `P_new`, `v`, `arc` to point attributes. Zero `att_*`, `att_count`, `acc_*` for the next frame. Interior node accumulators are NOT touched here — the tip-only guard is load-bearing; `vigor_accumulate` owns the interior-accumulator lifecycle.
 
 **Parms on the integrate node:** `damping`, `max_speed`, `tropism` (float3), `tropism_strength`, `avoid_strength`, `avoid_range`, `surface_band`, `friction`, `restitution`.
 
@@ -170,13 +174,26 @@ Outer filter: `is_tree_node == 1`. Two independent paths:
 - Parent: `is_tip=0`, `arc_since_spawn -= step_size`, `velocity={0,0,0}` (frozen interior).
 - Early return — one spawn per point per frame.
 
-**Interior branching** — fires on `is_tip == 0 AND att_count > 0` (interior node was targeted by ≥1 attractor this frame):
-- Decode accumulated direction: `dir = normalize(set((float)att_ix, (float)att_iy, (float)att_iz))` (scale factor cancels under normalize).
-- Add child at `v@P` (same position as parent — segment starts at length 0). Polyline parent→child.
-- Child: `velocity = dir × 1e-3` (tiny directional nudge — just enough to make the child strictly closer to the attractor than the parent next frame; integrator accelerates it from there). `is_tip=1`, rest matches tip-extension child.
-- Parent: reset `att_*/att_count/acc_*` to 0 (prevents re-spawn pile-up). Parent stays `is_tip=0`, `velocity={0,0,0}`.
+**Interior branching (vigor-gated lateral spawn)** — fires on `is_tip == 0 AND lateral_pressure >= threshold(split_depth)`, where `threshold(d) = vigor_base_threshold × (1 + d × vigor_penalty)`:
+- Orient along last accumulated pull: `dir = normalize(last_acc_force)`, `init_v = dir × 1e-3` (tiny directional nudge; integrator takes over).
+- Add child at `v@P` (same position as parent). Polyline parent→child.
+- Child: `velocity = init_v`, `split_depth = parent.split_depth + 1` (lateral increments depth — bifurcations only), `lateral_pressure = 0`, `last_acc_force = {0,0,0}`, rest matches tip-extension child.
+- Parent: `lateral_pressure = 0`, `last_acc_force = {0,0,0}`. (Parent `att_*` is reset every frame by `vigor_accumulate`, not here.) Parent stays `is_tip=0`, `velocity={0,0,0}`.
+
+**Swap vs classical SCA.** The former "immediate branch on `att_count > 0`" path was removed in vigor Stage 3. The threshold formula approximates apical dominance: at `vigor_penalty=0` all depths share one threshold (set it low to approximate classical behaviour with ~1-frame delay); at `vigor_penalty > 0` deep lineages take proportionally longer to sprout, producing a frontier-dominated tree without explicit hormone simulation.
 
 Arc-length on the tip path preserves overshoot and is drift-free under variable `dt`. No `did_grow` / `new_P` / `target_P` writes — those attributes are gone.
+
+### vigor_accumulate (OpenCL @KERNEL) — interior pressure bookkeeping
+Runs over every point. Filter: `is_tree_node && !is_tip && att_count > 0`. For each qualifying interior node:
+- Decode raw (unaveraged) attract sum: `signal = bg_decode_dir(att_*)`.
+- `lateral_pressure += length(signal) * dt`.
+- `last_acc_force = signal` (stored for topology's lateral-spawn orientation).
+- Reset `att_*` / `att_count` to 0.
+
+Why a separate kernel: integrate's `is_tip<0.5` early-return is load-bearing (interior `P` must never move to preserve polyline coherence), so interior bookkeeping can't live there. This kernel owns the interior-accumulator lifecycle now — classical SCA used to reset interior `att_*` in topology's immediate-branch path, but with vigor, branching is threshold-gated (every N frames, not every frame), so `att_*` would compound without a per-frame reset.
+
+Placement: after `cull` (cull reads `P` but not `att_*`), before `topology` (which reads `lateral_pressure` to decide lateral spawn).
 
 ### cull (OpenCL @KERNEL) — attractor proximity kill
 Runs over attractors only (early-return on `is_attractor < 0.5` or `active < 0.5`).
@@ -200,8 +217,9 @@ Strips transient grid attribs before feedback: `cell_count`, `cell_start`, `cell
 **Tree nodes:**
 - Identity: `P`, `is_tree_node=1`, `is_attractor=0`, `active=1`, `is_tip` (1=tip, 0=interior), `birth_time`.
 - Physics state (tips; zeroed on interior): `v@velocity`, `f@arc_since_spawn`.
-- Attract accumulator (reset every frame by integrate): `i@att_ix/iy/iz`, `i@att_count`.
+- Attract accumulator (reset on tips by integrate, on interior by vigor_accumulate): `i@att_ix/iy/iz`, `i@att_count`.
 - Shared contributors accumulator (reset every frame by integrate): `i@acc_ix/iy/iz`.
+- Vigor state: `i@split_depth` (bifurcation count; seed=0, increments on lateral spawn only), `f@lateral_pressure` (interior pull accumulator, reset on lateral spawn), `v@last_acc_force` (direction of last accumulated pull, used to orient lateral child).
 
 **Attractors:** `P`, `is_tree_node=0`, `is_attractor=1`, `active=1`, `closest_node` (debug/viz).
 
@@ -238,3 +256,8 @@ See the plan's "Force contract enforcement" guardrail for failure modes.
 | `tropism` | float3 | `{0,-1,0}` | built-in tropism direction |
 | `tropism_strength` | float | 0.0 | off by default; turn up for biased growth |
 | `child_velocity_inherit` | float | 0.5 | `child.v = parent.v × this` on spawn |
+| `vigor_filter_enable` | int | 1 | toggle depth-cycled grid filter in grid_count/grid_scatter |
+| `vigor_depth_cap` | int | 2 | max period exponent; depth ≥ cap → every `2^cap` frames |
+| `vigor_phase_stride` | int | 1 | phase stagger; frame offset = `split_depth × this` |
+| `vigor_base_threshold` | float | 0.5 | `lateral_pressure` required at depth 0 to sprout a lateral |
+| `vigor_penalty` | float | 1.0 | threshold growth per depth: `base × (1 + d × penalty)` |
