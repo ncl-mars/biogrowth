@@ -51,4 +51,31 @@ inline float3 bg_decode_dir(int ix, int iy, int iz) {
     return (float3)((float)ix, (float)iy, (float)iz) / BG_DIR_SCALE;
 }
 
+// ---------------------------------------------------------------------------
+// Vigor — grid-participation filter.
+//
+// Interior tree nodes re-enter the uniform grid (and hence attract's search
+// space) on a duty cycle keyed by their bifurcation depth. Depth 0 every
+// frame, depth 1 every 2, depth 2 every 4, … capped at 2^VIGOR_DEPTH_CAP.
+//
+// `phase = depth * VIGOR_PHASE_STRIDE` staggers which depth-N nodes appear
+// on which frame, so populations don't pulse (all-in / all-out per period).
+//
+// Tips are exempt — the growth frontier is maximally vigorous by definition
+// and always participates. Callers should test `is_tip` separately before
+// invoking this helper.
+//
+// Both `grid_count` and `grid_scatter` MUST apply the same predicate — the
+// scatter relies on offsets laid out by count; disagreement corrupts the grid.
+// ---------------------------------------------------------------------------
+#define VIGOR_DEPTH_CAP    2
+#define VIGOR_PHASE_STRIDE 1
+
+inline bool bg_grid_eligible(int split_depth, int frame) {
+    int d      = min(split_depth, VIGOR_DEPTH_CAP);
+    int period = 1 << d;
+    int phase  = split_depth * VIGOR_PHASE_STRIDE;
+    return ((frame + phase) % period) == 0;
+}
+
 #endif // __BIOGROWTH_CL__
