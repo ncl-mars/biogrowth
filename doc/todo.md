@@ -6,10 +6,7 @@
 - **Vigor** (feature/vigor, 2026-04-20): depth-cycled grid filter + pressure-gated lateral branching. Plan in [vigor.md](vigor.md).
 - **Self-collide** (feature/self-collide, 2026-04-20): per-tip 27-cell repulsion with bidirectional `parent_id` ancestor walk; per-node `branch_radius` with geometric taper. Plan in [self-collide.md](self-collide.md).
 - **Sweep meshing** (feature/sweep-meshing, 2026-04-20): per-frame tube meshing outside solver — Resample → AttribBlur → set_pscale → Sweep. Plan in [sweep-meshing.md](sweep-meshing.md).
-
-## Next: Murray's rule radius propagation
-
-Replace geometric-per-depth taper (`base_radius * pow(taper_decay, split_depth)`) with Murray's rule: `r_parent² = sum(r_child²)` via post-topology tips→root walk. More biologically faithful — trunks thicken only where they actually feed many children. See `self-collide.md` "Future extensions".
+- **Murray's rule** (feature/murray-rule, 2026-04-20): per-frame tips→root `r_parent = (Σ r_child^p)^(1/p)` propagation replacing geometric per-depth taper. Required a stable-id refactor (parent_id rebuilt each frame from `parent_stable_id` via a scatter/gather detail array) because `blast_unactive` shifts ptnums across frames. Plan in [murray-rule.md](murray-rule.md).
 
 ## Later: lateral start offset (mesh junctions)
 

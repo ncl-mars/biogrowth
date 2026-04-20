@@ -1,8 +1,8 @@
-# Murray's Rule — Plan
+# Murray's Rule — Landed 2026-04-20
+
+**Status:** Stage 0–2 landed on `feature/murray-rule`. `murray_enable` defaults to 1; `taper_decay` defaults to 1.0. Stage 1 shipped alongside a stable-id refactor that unblocked a latent cross-frame ptnum corruption — see "Surprise: stale parent_id bug" below.
 
 Replaces the per-spawn static `branch_radius` with a per-frame tips→root propagation: each interior node's radius is derived from the sum of its children's radii raised to a user-tunable exponent. The current geometric-per-depth taper (`taper_decay`) is kept as a seed-time modifier but defaults to `1.0` — effectively bypassed. Radius now emerges from the tree's actual branching structure, not from depth alone.
-
-Branch: `feature/murray-rule` (cut from `develop` 2026-04-20 after `feature/sweep-meshing` merged).
 
 ## Context
 
@@ -143,3 +143,30 @@ After `topology` so newly-spawned children participate the same frame. Before `d
 - **Multi-pass inner loop** if one-frame lag ever becomes visually noticeable. Run propagation N times per frame where N = max current split_depth. Needs a pre-pass to find max depth. Cheap; deferred because single-pass-per-growth-step is already in sync with how fast the tree adds nodes.
 - **Murray with flow asymmetry.** Biological Murray assumes one inlet / N outlets. If we ever drive radius by simulated fluid flow (a virtual "xylem pressure" field), the asymmetry matters. Way out of scope; noted for completeness.
 - **Per-lineage exponent blending.** Young lineages might use `p=3` for vigorous tapering and old lineages `p=2` for quieter trunks. Would need a per-node blend; trivial to add to the propagate kernel. Defer until a scene asks for it.
+
+---
+
+## Surprise: stale parent_id bug (2026-04-20)
+
+While bringing up Stage 1, Murray produced wildly unstable `branch_radius` values — trunk thickness flickered frame-to-frame, some interior nodes went to 0, others ballooned. Diagnostic: tag each node whose `parent_id` referenced a non-matching parent_stable_id after resolve → `bad_parent` fractions above zero at arbitrary frames.
+
+**Root cause.** `parent_id` stored a ptnum. `blast_unactive` at end-of-frame deletes inactive attractors; that shifts ptnums for everything past the deleted points, including tree-node children whose ptnums interleave with attractor ptnums in the point list. Every frame, every surviving node's stored `parent_id` could silently point at a *different* point (usually another tree node, occasionally an attractor). Murray's propagate summed `r^p` into random parents → chaos.
+
+This bug was latent in `self_collide` too — its bidirectional ancestor walk uses `parent_id`. It was invisible there because (a) `self_collide_strength = 0.025` is 40× weaker than `attract_strength`, and (b) most ancestor-walk hits are against real ancestors even by accident (close ptnums tend to be local-in-tree). Murray exposed the bug because `r^p` summation is globally unforgiving.
+
+**Fix.** Add a monotonic never-reused `i@stable_id`, store `i@parent_stable_id` at spawn, rebuild `parent_id` from a scatter/gather detail array each frame. Implemented as four nodes at solver entry:
+
+1. `assign_sids` (serial detail wrangle) — hand fresh ids to `stable_id == -1` points, using `i@next_stable_id` detail counter.
+2. `resize_sid_lookup` (detail wrangle) — grow `i[]@sid_to_ptnum` as needed.
+3. `resolve_sid_scatter` (OCL) — `sid_to_ptnum[@stable_id] = @elemnum`.
+4. `resolve_parent_id` (OCL) — `@parent_id = sid_to_ptnum[@parent_stable_id]`.
+
+Runs at solver entry so **every** downstream consumer — self_collide, murray, any future parent-walking kernel — sees fresh ptnums. Topology's intra-frame `parent_id = @ptnum` write remains valid because blast is last in the frame.
+
+Why serial assign: `setdetailattrib(..., 1, "add")` returns a geohandle (0 on success), not the post-add value — there's no parallel-safe atomic-increment-and-return-old pattern in detail wrangles. Serial iteration is fast enough (one detail wrangle per frame, n=npoints) and race-free.
+
+**Verification.** AttribPromote Max over `bad_parent` → 0 across all frames. Visual: trunk thickness stable and proportional to descendant count, as expected from Murray.
+
+## Future cleanup
+
+- `closest_node` on attractors is also a stored ptnum (debug/viz only). If any future consumer reads it across frames, same bug — migrate it to stable-id then. Currently write-only intra-frame, so safe.

@@ -2,7 +2,7 @@
 
 **Status:** documents the **post-physics-refactor** target state (see [biogrowth-plan.md](./biogrowth-plan.md)). Live code still reflects the pre-refactor direct-step model until Stage 1 ships. Re-verify node names/prefixes against AppData\Temp after each checkpoint.
 
-Last updated: 2026-04-20 (post-sweep-meshing landed).
+Last updated: 2026-04-20 (post-Murray landed + stable-id parent_id refactor).
 
 ### Two-era model
 - **Growth era (this network).** SCA solver grows the tree. Only **tips** integrate under physics; interior nodes freeze on losing tip status. Polyline coherence preserved by construction.
@@ -26,6 +26,8 @@ Single geometry stream inside the solver — tree nodes and attractors stay merg
        v                         v                         v                       v
    (input 0)                (input 1)                  (input 2)               (input 3)
        \______________________\_|_/______________________/_______________________/
+                                 |
+                    [AW: set_stable_counter]   detail: next_stable_id = 1 if missing
                                  |
                          [SOP Solver: biogrowth]
                                  |
@@ -56,13 +58,21 @@ Indexing: 0-based throughout this doc (matches Houdini's native convention — `
 [Prev_Frame]     [Object Merge: attractors]   opinputpath("../", 1)
       \                  /
        \                /
-       [Merge: merge_new_attractors]     [OM: import_constraints]  [OM: import_collision]
-              |                           opinputpath("../", 2)    opinputpath("../", 3)
-       [Attribute Wrangle: grid_bounds]            |                        |
-              |                                    |                        |
+       [Merge: merge_new_attractors]
+              |
+       [AW: assign_sids]           serial detail wrangle; hands fresh
+              |                    next_stable_id values to stable_id=-1 points
+       [AW: resize_sid_lookup]     resize(sid_to_ptnum) to next_stable_id
+              |
+       [OpenCL: resolve_sid_scatter]   sid_to_ptnum[stable_id] = ptnum
+              |
+       [OpenCL: resolve_parent_id]     parent_id = sid_to_ptnum[parent_stable_id]
+              |                        ← all downstream ptnum-chasing kernels run AFTER this
+       [AW: grid_bounds]                          [OM: import_constraints]  [OM: import_collision]
+              |                                    opinputpath("../", 2)    opinputpath("../", 3)
        [OpenCL: grid_count]                        |                        |
               |                                    |                        |
-       [Attribute Wrangle: prefix_sum]     (constraints bus)         (collision bus)
+       [AW: prefix_sum]                    (constraints bus)         (collision bus)
               |                                    |                        |
        [OpenCL: grid_scatter]                      |                        |
               |                                    |                        |
@@ -80,6 +90,10 @@ Indexing: 0-based throughout this doc (matches Houdini's native convention — `
        [OpenCL: vigor_accumulate]
               |           (interior att_* → lateral_pressure + last_acc_force; resets att_*)
        [Attribute Wrangle: topology]
+              |           (spawns children with stable_id=-1, parent_stable_id=parent.stable_id)
+       [OpenCL: murray_propagate]   child r^p → parent's murray_acc (atomic fixed-point)
+              |
+       [OpenCL: murray_finalize]    interior r = murray_acc^(1/p); reset accumulator
               |
        [Group Expression: del_unactive1]   group "del" = @active==0
               |
@@ -90,7 +104,9 @@ Indexing: 0-based throughout this doc (matches Houdini's native convention — `
              OUT
 ```
 
-Order note: `attract → [soft contributors] → integrate → cull → vigor_accumulate → topology`. Avoid and collision are no longer separate nodes — they're inlined inside `integrate` (see below). Any external soft contributor still sits between `attract` and `integrate` and writes its force into `acc_*`; `integrate` decodes `acc_*` once at the top of its kernel.
+Order note: `[resolve sid chain] → attract → [soft contributors] → integrate → cull → vigor_accumulate → topology → murray_{propagate,finalize}`. Avoid and collision are no longer separate nodes — they're inlined inside `integrate` (see below). Any external soft contributor still sits between `attract` and `integrate` and writes its force into `acc_*`; `integrate` decodes `acc_*` once at the top of its kernel.
+
+**Stable-id indirection for parent_id.** `blast_unactive` at end of each frame deletes inactive attractors, which shifts ptnums — any `parent_id` stored as a ptnum goes stale across frames. We fix this by storing `i@parent_stable_id` (a monotonically-assigned never-reused id) at spawn, and rebuilding `parent_id` from it each frame via a scatter/gather pair. The resolve chain (`assign_sids → resize_sid_lookup → resolve_sid_scatter → resolve_parent_id`) runs at solver entry so every downstream kernel that walks parents (`self_collide` ancestor walk, `murray_propagate`) sees fresh ptnums. Topology's intra-frame `parent_id = @ptnum` writes for newly-spawned children remain valid through that frame — blast is last.
 
 **Four solver inputs (0-based, matches Houdini).**
 - **Input 0** — seed (one-shot, frame-1).
@@ -104,6 +120,18 @@ Two separate buses because the semantics differ: constraints compose freely as f
 
 ### merge_new_attractors
 Combines prev-frame geometry (tree nodes + surviving attractors) with the Input 1 attractor set. Only merges on frame 1 via Switch-If (`$SF == 1`) outside the solver.
+
+### assign_sids (Attribute Wrangle, serial detail)
+Assigns fresh `i@stable_id` values to points carrying `stable_id == -1` (topology spawns children with -1 as placeholder). Reads `i@next_stable_id` (detail, initialized to 1 outside the solver by `set_stable_counter`), iterates all points in ptnum order, and writes back the incremented counter. Serial wrangle is required — parallel would race on the counter; no atomic-increment op returns the value *before* the add in a detail wrangle.
+
+### resize_sid_lookup (Attribute Wrangle, detail)
+Ensures `i[]@sid_to_ptnum` length ≥ `i@next_stable_id`. Resizes only on growth; no per-frame realloc once the tree stops adding points.
+
+### resolve_sid_scatter (OpenCL @KERNEL)
+Runs over every point. Writes `sid_to_ptnum[@stable_id] = @elemnum`. Rebuilds the reverse lookup each frame — cheap, one write per point.
+
+### resolve_parent_id (OpenCL @KERNEL)
+Runs over every point. Sets `@parent_id = sid_to_ptnum[@parent_stable_id]` when `parent_stable_id >= 0`. Skip on seed (`parent_stable_id < 0`). After this kernel, every surviving node's `parent_id` points at its parent's *current* ptnum for this frame.
 
 ### grid_bounds (Attribute Wrangle, detail)
 `getbbox_min(0) / getbbox_max(0)` over all points, expand by `pad = cell_size` (`cell_size = perception_radius`). Derives `v@grid_min`, `v@grid_res`, `f@cell_size`, `i@total_cells`. Reinits `cell_count[]`, `cell_start[]`, `cell_offset[]`, `sorted_idx[]` to zero-filled detail int[] every frame.
@@ -133,7 +161,7 @@ Attract owns the `att_*` accumulator exclusively. Writes to interior nodes are h
 
 **Soft contributors (future `surface` / `density` / `photo`).** Separate OCL nodes between `attract` and `integrate`. Inputs: Input 0 = main geometry (work-item count), Input 1 = constraints bus (solver Input 2 via `import_constraints` Object Merge). Binding: `#bind vdb <name> float input=1 read` (scalar) or `float3` (vector). Sampling: `@<name>.worldSample(P)` / `@<name>.worldGradient(P)` (cnanovdb-backed). Force contract: skip non-tips → compute `normalized_dir × <name>_strength × optional_weight` → `bg_atomic_add_dir` into `acc_*`. Order commutative.
 
-**self_collide (OpenCL @KERNEL) — tip-only self-repulsion.** Tips-only filter. 27-cell search over the same grid as attract. For each candidate: distance check first (`d2 < (r_me + r_other)²`), then bidirectional `parent_id` walk up to `ancestor_hops` levels — skip if either chain reaches the other. Force = Σ `normalize(delta) × (1 - smoothstep(0, r_sum, d))`, scaled by `self_collide_strength`, atomic-added into `acc_*`. Unit-dir contract opt-out (sum of weighted vectors; multiple near neighbours push harder than one). Per-node radius: `f@branch_radius`, seed = `base_radius`, mainline inherits unchanged, lateral multiplies by `taper_decay`. Murray's rule is a planned follow-up — see [todo.md](./todo.md) and [self-collide.md](./self-collide.md).
+**self_collide (OpenCL @KERNEL) — tip-only self-repulsion.** Tips-only filter. 27-cell search over the same grid as attract. For each candidate: distance check first (`d2 < (r_me + r_other)²`), then bidirectional `parent_id` walk up to `ancestor_hops` levels — skip if either chain reaches the other. Force = Σ `normalize(delta) × (1 - smoothstep(0, r_sum, d))`, scaled by `self_collide_strength`, atomic-added into `acc_*`. Unit-dir contract opt-out (sum of weighted vectors; multiple near neighbours push harder than one). Per-node radius: `f@branch_radius` — on interior nodes, written by `murray_finalize` each frame as `(Σ r_child^p)^(1/p)`; on tips, keeps its spawn-time value (seed=`base_radius`; mainline inherits unchanged; lateral multiplies by `taper_decay`). Depends on `parent_id` being fresh — hence the resolve chain at solver entry.
 
 **Wall handling (`avoid` + `collision`) is fused into `integrate`.** Both read the same `collision_sdf` and form a single "wall" subsystem; separating them cost 3× kernel dispatches and 3× full-point filter with no architectural benefit. The fused kernel's stages 2 (avoid) and 4 (collision) do the work — see the integrate section. Only the `integrate` node needs Input 1 wired to the collision bus (solver Input 3).
 
@@ -198,6 +226,16 @@ Outer filter: `is_tree_node == 1`. Two independent paths:
 
 Arc-length on the tip path preserves overshoot and is drift-free under variable `dt`. No `did_grow` / `new_P` / `target_P` writes — those attributes are gone.
 
+Both spawn paths write `child.stable_id = -1` (placeholder — `assign_sids` fills it in next frame) and `child.parent_stable_id = parent.stable_id` (live, valid) and `child.parent_id = @ptnum` (live ptnum, valid through end-of-frame blast).
+
+### murray_propagate (OpenCL @KERNEL)
+Per-frame tips→root radius propagation, single-hop. Runs over every tree node with a parent. Each node pushes `r^p × BG_MURRAY_SCALE` (int fixed-point, atomic-adds race-safe across siblings) into its parent's `i@murray_acc`. Transitive tip→root propagation happens over successive frames — one hop per frame is in sync with how fast topology adds children. `BG_MURRAY_SCALE = 1e4` in biogrowth.cl (int32 headroom: typical direct-child count ≤ 4, `r^p ≤ 1`, well within range).
+
+### murray_finalize (OpenCL @KERNEL)
+Runs over every tree node. Skips tips (they keep their spawn-time `branch_radius` — a tip has no children, so its accumulator is 0). For interior nodes: `branch_radius = (murray_acc / BG_MURRAY_SCALE)^(1/p)`, then zero `murray_acc` for next frame. Gated on `murray_enable` — when disabled, just clears the accumulator so `branch_radius` stays at spawn-time values; re-enabling picks up live without a sim restart.
+
+Ordering with self_collide: `self_collide` on frame N uses `branch_radius` as written by murray_finalize at end of frame N-1 — one-frame lag, imperceptible at current step sizes.
+
 ### vigor_accumulate (OpenCL @KERNEL) — interior pressure bookkeeping
 Runs over every point. Filter: `is_tree_node && !is_tip && att_count > 0`. For each qualifying interior node:
 - Decode raw (unaveraged) attract sum: `signal = bg_decode_dir(att_*)`.
@@ -222,7 +260,7 @@ Runs over attractors only (early-return on `is_attractor < 0.5` or `active < 0.5
 Group Expression creates `del` group from `@active==0`. Blast deletes. Runs every frame — no switchif cycling.
 
 ### del_grid_attr (Attribute Delete)
-Strips transient grid attribs before feedback: `cell_count`, `cell_start`, `cell_offset`, `sorted_idx`, `cell_size`, `total_cells`, `grid_min`, `grid_res`.
+Strips transient grid + lookup attribs before feedback: `cell_count`, `cell_start`, `cell_offset`, `sorted_idx`, `cell_size`, `total_cells`, `grid_min`, `grid_res`, `sid_to_ptnum`. Persistent attribs (`next_stable_id` detail, all point attribs including `stable_id` / `parent_stable_id` / `murray_acc`) are not stripped.
 
 ---
 
@@ -234,12 +272,16 @@ Strips transient grid attribs before feedback: `cell_count`, `cell_start`, `cell
 - Attract accumulator (reset on tips by integrate, on interior by vigor_accumulate): `i@att_ix/iy/iz`, `i@att_count`.
 - Shared contributors accumulator (reset every frame by integrate): `i@acc_ix/iy/iz`.
 - Vigor state: `i@split_depth` (bifurcation count; seed=0, increments on lateral spawn only), `f@lateral_pressure` (interior pull accumulator, reset on lateral spawn), `v@last_acc_force` (direction of last accumulated pull, used to orient lateral child).
-- Self-collide state: `i@parent_id` (ptnum of parent on spawn; seed=-1), `f@branch_radius` (per-node radius; seed=`base_radius`, mainline inherits unchanged, lateral multiplies by `taper_decay`).
+- Self-collide state: `i@parent_id` (ptnum of parent; rebuilt each frame by resolve_parent_id from parent_stable_id; seed=-1), `f@branch_radius` (per-node radius; seed=`base_radius`, mainline inherits unchanged, lateral multiplies by `taper_decay` — then overwritten every frame on interior nodes by Murray's finalize).
+- Stable-id state: `i@stable_id` (monotonic never-reused id, seed=0, children spawn with -1 and get assigned next frame by `assign_sids`), `i@parent_stable_id` (set at spawn from parent's stable_id; -1 on seed).
+- Murray state: `i@murray_acc` (fixed-point accumulator for `Σ r_child^p × BG_MURRAY_SCALE`; reset each frame by finalize on interior nodes, always 0 on tips).
 - Sweep-meshing marker: `i@is_lateral_start` (set to 1 on lateral children in topology; 0 otherwise). Unused by the current mesh chain — render-time metadata for future per-lateral variation and the deferred lateral-start offset (see `doc/sweep-meshing.md`).
 
 **Attractors:** `P`, `is_tree_node=0`, `is_attractor=1`, `active=1`, `closest_node` (debug/viz).
 
-**Detail (transient, stripped by del_grid_attr):** `cell_count[]`, `cell_start[]`, `cell_offset[]`, `sorted_idx[]`, `cell_size`, `total_cells`, `grid_min`, `grid_res`.
+**Detail (persistent through sim):** `i@next_stable_id` (monotonic counter; initialized to 1 outside solver by `set_stable_counter`), `i[]@sid_to_ptnum` (reverse lookup, resized each frame by `resize_sid_lookup`, scattered by `resolve_sid_scatter`).
+
+**Detail (transient, stripped by del_grid_attr):** `cell_count[]`, `cell_start[]`, `cell_offset[]`, `sorted_idx[]`, `cell_size`, `total_cells`, `grid_min`, `grid_res`, `sid_to_ptnum` (stripped at end of frame; rebuilt next frame).
 
 ---
 
@@ -278,7 +320,9 @@ See the plan's "Force contract enforcement" guardrail for failure modes.
 | `vigor_base_threshold` | float | 0.5 | `lateral_pressure` required at depth 0 to sprout a lateral |
 | `vigor_penalty` | float | 1.0 | threshold growth per depth: `base × (1 + d × penalty)` |
 | `base_radius` | float | 0.05 | seed `branch_radius`; must be ≤ `perception_radius` (ideally ≤ `0.5 × perception_radius`) |
-| `taper_decay` | float | 0.8 | per-bifurcation radius multiplier on lateral spawn |
+| `taper_decay` | float | 1.0 | per-bifurcation radius multiplier on lateral spawn (was 0.8 pre-Murray; set <1 to start laterals thinner and let Murray amplify) |
 | `self_collide_strength` | float | 1.0 | scales the self-collide force |
 | `self_collide_range` | float | 1.0 | multiplier on `r_me + r_other` — personal-space buffer (>1 = buffer, <1 = overlap allowed) |
 | `ancestor_hops` | int | 4 | bidirectional `parent_id` walk depth for ancestor exclusion |
+| `murray_enable` | int | 1 | toggle per-frame tips→root radius propagation on `murray_finalize` |
+| `murray_exponent` | float | 2.0 | Murray's p: 2=da Vinci / pipe model (cross-section conservation), 3=Murray (hydrodynamic optimum) |
