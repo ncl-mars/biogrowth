@@ -39,6 +39,15 @@ inline int bg_cell_valid(int3 coord, int3 grid_res) {
 // ---------------------------------------------------------------------------
 #define BG_DIR_SCALE 10000.0f
 
+// ---------------------------------------------------------------------------
+// Fixed-point scale for Murray's rule radius propagation.
+// Each interior node accumulates Sum(r_child^p) * BG_MURRAY_SCALE.
+// Direct-child count is typically <= 4 and r^p <= 1 for base_radius <= 1,
+// so 1e4 keeps well within int32 range with plenty of precision.
+// Reserved separately from BG_DIR_SCALE so the two semantics stay decoupled.
+// ---------------------------------------------------------------------------
+#define BG_MURRAY_SCALE 10000.0f
+
 
 inline void bg_atomic_add_dir(global int* gx, global int* gy, global int* gz,
                                int idx, float3 dir) {
