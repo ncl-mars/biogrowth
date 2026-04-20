@@ -14,8 +14,8 @@ Mesh is rebuilt **every frame** (not gated to final frame). Reasons: live previe
 
 - **Round cross-section, 6 sides.** Cheap; later displacement will hide the low poly count. Column count exposed as a parm for hero/background trade-offs.
 - **Attribute Blur on `branch_radius`.** Raw attribute has hard steps at bifurcations (lateral child drops by `taper_decay` instantly). Blur along polylines smooths the visible join without destroying the overall taper profile. Few iterations (2–3) is enough.
-- **Offset lateral's first vertex along its initial direction.** Without this, the lateral polyline starts exactly at the parent's position, producing an intersecting-tubes fork when swept. Offsetting by a fraction of the lateral's radius pulls the start point into the parent's tube, giving a cleaner Y that converts to VDB with fewer holes.
-- **Marker via `i@is_lateral_start` on the child.** Set in topology's interior-branching spawn block; zero for mainline children and seed. One line, no downstream graph walk.
+- **Lateral marker via `i@is_lateral_start` on the child.** Set in topology's interior-branching spawn block; zero for mainline children and seed. Currently unused by the mesh chain (see "Future extensions: lateral start offset"), but kept as render-time metadata — useful later for varying bark / colour / displacement on laterals vs. mainline.
+- **Sweep reads `pscale`.** The Sweep SOP's radius input is `float@pscale` (or `vector@scale`) — it does NOT read an arbitrary attribute name. A tiny point wrangle just before the Sweep aliases `@pscale = @branch_radius`, keeping `branch_radius` intact upstream for self-collide.
 - **Per-frame mesh rebuild.** No Switch-If gate. Keep the chain fast by (a) bypassable Resample, (b) bounded Attribute Blur iterations, (c) low poly column count by default.
 
 ## Schema delta
@@ -32,43 +32,26 @@ Defensively zero-init in `set_attractor` to keep compile-block merges happy.
 ```
 tree_nodes
   → Resample (maxlen, optional)                        // smooth polylines before blur
-  → Attribute Blur (@branch_radius, 2–3 iters)         // soften bifurcation steps
-  → Wrangle: offset_lateral_start                      // shift first vertex of each lateral
-  → Sweep (round, cols=6, scale by @branch_radius)     // the actual tubes
+  → blur_radius (AttribBlur on @branch_radius, 2–3 iters, connectivity, pin off)
+  → set_pscale (point wrangle: f@pscale = f@branch_radius)
+  → Sweep (round, cols=6, reads @pscale automatically)
   → mesh_out
 ```
 
-### offset_lateral_start (Attribute Wrangle, point)
+### set_pscale (Attribute Wrangle, point)
 
-Only points with `is_lateral_start==1` have a non-zero shift. The lateral polyline is a 2-point prim at spawn time, but Resample may have inserted intermediate samples — the lateral's direction is still well-defined by `vertex[1].P - vertex[0].P` at the polyline this point belongs to.
-
-Pseudocode:
+One line:
 ```vex
-if (i@is_lateral_start < 1) return;
-
-int prim = pointprims(0, @ptnum)[0];      // assume 1 prim per lateral-start point
-int vcount = primvertexcount(0, prim);
-if (vcount < 2) return;
-
-int vtx0 = vertexindex(0, prim, 0);
-int vtx1 = vertexindex(0, prim, 1);
-vector P0 = point(0, "P", vertexpoint(0, vtx0));
-vector P1 = point(0, "P", vertexpoint(0, vtx1));
-vector dir = normalize(P1 - P0);
-
-float r = f@branch_radius;
-v@P += dir * r * chf("lateral_offset_fraction");
+f@pscale = f@branch_radius;
 ```
 
-Parm: `lateral_offset_fraction` (float, default 0.5 — half a branch_radius into the parent tube).
-
-Caveat: if a lateral-start point belongs to multiple polyprims (unusual but possible if the topology ever merges them), only the first one is used. Should never happen with current topology, but noted for safety.
+Sweep uses `pscale` by convention; aliasing here keeps `branch_radius` unchanged upstream (self-collide keeps reading it in sim).
 
 ### Sweep SOP
 
-- Surface Shape: Round
+- Surface Shape: Round Tube
 - Columns: `sweep_columns` parm (default 6)
-- Scale: `Use Point Attribute` = `branch_radius`
+- Radius: driven by `@pscale` (written by the `set_pscale` wrangle above). Sweep does not accept arbitrary attribute names — it looks for `pscale` (float) or `scale` (vector).
 - Open polylines → closed tubes (open-ended). Endcaps optional — default off (tips are thin, caps would poke out).
 
 ## Parms (promote on a null/OUT node or dedicated controller)
@@ -78,7 +61,6 @@ Caveat: if a lateral-start point belongs to multiple polyprims (unusual but poss
 | `resample_enable` | 0 | off by default — solver polylines are already fine-grained |
 | `resample_maxlen` | 0.5 × step_size | if resample on |
 | `blur_iters` | 3 | Attribute Blur iterations on `branch_radius` |
-| `lateral_offset_fraction` | 0.5 | shift as fraction of `branch_radius` |
 | `sweep_columns` | 6 | Sweep cross-section resolution |
 
 ## Staging
@@ -106,12 +88,12 @@ Caveat: if a lateral-start point belongs to multiple polyprims (unusual but poss
 ## Tuning / caveats
 
 - **Blur iterations × polyline length** — too many iterations across a very long trunk will wash out the taper entirely. 2–3 iters is a starting point; if trunks look uniformly thick, drop to 1.
-- **Lateral offset stability** — `lateral_offset_fraction` larger than 1.0 can push the lateral start past the parent's tube boundary, which defeats the purpose. Keep in [0, 1].
-- **Self-intersection** — dense bifurcations with similar radii can still self-intersect around the Y. Phase 3c idea (future): small Boolean-union or VDB-reconstruct pass to weld. Not done here.
+- **Self-intersection at Y-junctions** — the lateral polyline starts exactly at the parent's position, so swept tubes intersect rather than blend. Cosmetic for direct renders; becomes holes if we later VDB-from-polys → Convert VDB. Fix deferred (see "Future extensions: lateral start offset").
 - **Performance at 600k+ points** — Sweep SOP is generally fast but scales with columns × polyprims × average polyprim length. Watch frame time; drop columns first if it regresses.
 
 ## Future extensions (out of scope)
 
-- **Junction welding** via VDB-from-polys → Convert VDB at high voxel res. Would close all internal holes. Defer until meshing artefacts show up in renders.
+- **Lateral start offset.** Push the first vertex of each lateral polyline along its initial direction by a fraction of its `branch_radius`, so the lateral's tube starts *inside* the parent tube instead of exactly at the parent's position. Gives cleaner Y-junctions that convert to VDB with fewer internal holes. Tried in Stage 1 — a naive wrangle using `pointprims(0, @ptnum)[0]` was ambiguous at points that belong to multiple polylines (parent→self *and* self→next after the lateral extends). Proper fix: disambiguate by picking the polyline where this point is vertex 1 (the "arriving" edge), or walk `parent_id` directly. `i@is_lateral_start` is already authored and waiting to drive it. Revisit when meshing artefacts matter.
+- **Junction welding** via VDB-from-polys → Convert VDB at high voxel res. Would close all internal holes including the Y-intersections above. Defer until meshing artefacts show up in renders.
 - **Cross-section profile curves** for hero shots (bark ridges, elliptical cross-sections).
 - **Murray's rule radius propagation** (already tracked in `doc/todo.md` from Phase 3a). Would make the trunk/lateral radius relationship biologically faithful before the sweep consumes it.

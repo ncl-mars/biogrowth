@@ -5,14 +5,15 @@
 - **VDB constraints** (feature/vdb-constraints, 2026-04-19/20): Stage 1 avoid+collision fused into integrate, Stages 2–4 surface / density / photo as plugin contributors. Plan in [vdb-constraints.md](vdb-constraints.md).
 - **Vigor** (feature/vigor, 2026-04-20): depth-cycled grid filter + pressure-gated lateral branching. Plan in [vigor.md](vigor.md).
 - **Self-collide** (feature/self-collide, 2026-04-20): per-tip 27-cell repulsion with bidirectional `parent_id` ancestor walk; per-node `branch_radius` with geometric taper. Plan in [self-collide.md](self-collide.md).
+- **Sweep meshing** (feature/sweep-meshing, 2026-04-20): per-frame tube meshing outside solver — Resample → AttribBlur → set_pscale → Sweep. Plan in [sweep-meshing.md](sweep-meshing.md).
 
-## Next: Phase 3b — meshing (outside solver)
+## Next: Murray's rule radius propagation
 
-Taper radius per node + Sweep SOP meshing → tubes. `branch_radius` is authored in Phase 3a (self_collide); Phase 3b just consumes it. See `vdb-constraints.md` "Phase 3 (out of scope)" section.
+Replace geometric-per-depth taper (`base_radius * pow(taper_decay, split_depth)`) with Murray's rule: `r_parent² = sum(r_child²)` via post-topology tips→root walk. More biologically faithful — trunks thicken only where they actually feed many children. See `self-collide.md` "Future extensions".
 
-## Planned: Murray's rule radius propagation
+## Later: lateral start offset (mesh junctions)
 
-Replace geometric-per-depth taper (`base_radius * pow(taper_decay, split_depth)`) with Murray's rule: `r_parent² = sum(r_child²)` via post-topology tips→root walk. More biologically faithful — trunks thicken only where they actually feed many children. Deferred from Phase 3a so we can see geometric taper break under real scenes first. See `self-collide.md` "Future extensions".
+Push each lateral polyline's first vertex along its initial direction by a fraction of `branch_radius` so the lateral's tube starts inside the parent tube. Cleaner Y-junctions; fewer holes for VDB convert later. `i@is_lateral_start` is already authored. Defer until meshing artefacts bite. See `sweep-meshing.md` "Future extensions".
 
 ---
 

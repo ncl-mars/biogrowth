@@ -2,7 +2,7 @@
 
 **Status:** documents the **post-physics-refactor** target state (see [biogrowth-plan.md](./biogrowth-plan.md)). Live code still reflects the pre-refactor direct-step model until Stage 1 ships. Re-verify node names/prefixes against AppData\Temp after each checkpoint.
 
-Last updated: 2026-04-20 (post-self_collide landed).
+Last updated: 2026-04-20 (post-sweep-meshing landed).
 
 ### Two-era model
 - **Growth era (this network).** SCA solver grows the tree. Only **tips** integrate under physics; interior nodes freeze on losing tip status. Polyline coherence preserved by construction.
@@ -32,6 +32,16 @@ Single geometry stream inside the solver — tree nodes and attractors stay merg
                           [split_attractors]
                             |           |
                    [attractors_rest]  [tree_nodes]
+                                          |
+                                     [Resample] (optional)
+                                          |
+                                     [AttribBlur: blur_radius]  (branch_radius, connectivity)
+                                          |
+                                     [AW: set_pscale]  (@pscale = @branch_radius)
+                                          |
+                                     [Sweep]  (Round Tube, cols=6)
+                                          |
+                                       mesh_out
 ```
 
 Indexing: 0-based throughout this doc (matches Houdini's native convention — `opinputpath("../", N)` and the solver's spare-input indices).
@@ -225,6 +235,7 @@ Strips transient grid attribs before feedback: `cell_count`, `cell_start`, `cell
 - Shared contributors accumulator (reset every frame by integrate): `i@acc_ix/iy/iz`.
 - Vigor state: `i@split_depth` (bifurcation count; seed=0, increments on lateral spawn only), `f@lateral_pressure` (interior pull accumulator, reset on lateral spawn), `v@last_acc_force` (direction of last accumulated pull, used to orient lateral child).
 - Self-collide state: `i@parent_id` (ptnum of parent on spawn; seed=-1), `f@branch_radius` (per-node radius; seed=`base_radius`, mainline inherits unchanged, lateral multiplies by `taper_decay`).
+- Sweep-meshing marker: `i@is_lateral_start` (set to 1 on lateral children in topology; 0 otherwise). Unused by the current mesh chain — render-time metadata for future per-lateral variation and the deferred lateral-start offset (see `doc/sweep-meshing.md`).
 
 **Attractors:** `P`, `is_tree_node=0`, `is_attractor=1`, `active=1`, `closest_node` (debug/viz).
 
