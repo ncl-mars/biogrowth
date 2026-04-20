@@ -11,7 +11,11 @@
 
 ## Then: Phase 3b — meshing (outside solver)
 
-Taper radius per node + Sweep SOP meshing → tubes. See `vdb-constraints.md` "Phase 3 (out of scope)" section.
+Taper radius per node + Sweep SOP meshing → tubes. `branch_radius` is authored in Phase 3a (self_collide); Phase 3b just consumes it. See `vdb-constraints.md` "Phase 3 (out of scope)" section.
+
+## Planned: Murray's rule radius propagation
+
+Replace geometric-per-depth taper (`base_radius * pow(taper_decay, split_depth)`) with Murray's rule: `r_parent² = sum(r_child²)` via post-topology tips→root walk. More biologically faithful — trunks thicken only where they actually feed many children. Deferred from Phase 3a so we can see geometric taper break under real scenes first. See `self-collide.md` "Future extensions".
 
 ---
 

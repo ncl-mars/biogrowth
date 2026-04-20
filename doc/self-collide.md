@@ -91,7 +91,15 @@ The shift from VDB-based to node-based self-collision also opens the door to thi
             int other = sorted[start + i];
             if (other == me) continue;
 
-            // Bidirectional ancestor walk.
+            // Distance check FIRST (cheap: ~6 FLOPs). Most candidates in the
+            // 27-cell window fail this and skip the expensive ancestor walk.
+            float3 P_other = vload3(other, all_P);
+            float3 delta   = P_me - P_other;
+            float  d2      = dot(delta, delta);
+            float  r_sum   = r_me + all_r[other];
+            if (d2 >= r_sum * r_sum) continue;
+
+            // Bidirectional ancestor walk (only for candidates in range).
             bool skip = false;
             int p = all_pid[me];
             for (int h = 0; h < @ancestor_hops && p >= 0 && !skip; h++) {
@@ -106,12 +114,6 @@ The shift from VDB-based to node-based self-collision also opens the door to thi
                 }
             }
             if (skip) continue;
-
-            float3 P_other = vload3(other, all_P);
-            float3 delta   = P_me - P_other;
-            float  d2      = dot(delta, delta);
-            float  r_sum   = r_me + all_r[other];
-            if (d2 >= r_sum * r_sum) continue;
 
             float d      = sqrt(d2);
             float weight = 1.0f - smoothstep(0.0f, r_sum, d);
@@ -178,14 +180,15 @@ All four soft contributors before integrate are commutative (atomic-add to `acc_
 
 ## Numerical / tuning notes
 
-- **`base_radius` must be ≤ `perception_radius`.** Otherwise the 27-cell search won't cover the whole collision range. Document on the solver parm. Recommended: `base_radius ≤ 0.5 * perception_radius` so taper doesn't push any candidate outside the grid window.
+- **`base_radius` must be ≤ `perception_radius`.** Otherwise the 27-cell search won't cover the whole collision range. Document on the solver parm. Recommended: `base_radius ≤ 0.5 * perception_radius` so taper doesn't push any candidate outside the grid window. Enforced via a Python pre-sim warning log (not a hard clamp — artists may want to push it and see what happens).
 - **`ancestor_hops = 4`** is a compromise. Too low: immediate lineage leaks (tip repels from parent). Too high: distant ancestors (which should be repelled) get excluded. Test scenes with long straight trunks — if a tip at depth 10 on the same trunk doesn't repel from depth 2, bump the hop count or add a distance fallback (skip only if chain-distance AND geometric-distance are both small).
 - **Force magnitude is unbounded in dense tangles.** A node in the middle of a dense cluster could sum dozens of repulsion vectors, producing huge `acc_*`. Integrate's `max_speed` clamp is the backstop, but it's worth keeping `self_collide_strength` modest by default.
+- **Taper artifact under geometric decay (v1).** `base_radius * pow(taper_decay, split_depth)` means two laterals from a depth-5 parent get the same radius regardless of how many children the parent actually has. A sparsely-branched parent looks indistinguishable from a densely-branched one. Murray's rule (Future Extensions) is the proper fix; v1 accepts the artifact because it's cosmetic and only visible in scenes with wildly uneven branching.
 - **Edge case: thin branch crossing between sampled nodes.** Point-distance can miss a thin branch if the nearest grid node is farther than one segment length away. Vigor's grid filter makes this worse (interior nodes are sparse in the grid). Upgrade to closest-point-on-segment if it shows up visually — iterate over polyline prims in the neighbour cells, not just points. Deferred until evidence.
 
 ## Future extensions (out of scope)
 
-- **Murray's rule radius propagation.** Instead of geometric decay by depth, enforce `r_parent² = sum(r_child²)` via a post-topology pass that walks tips→root. More biologically faithful; requires a per-frame tree walk. Defer until visual quality requires it.
+- **Murray's rule radius propagation (planned follow-up).** Replace the geometric-per-depth taper with `r_parent² = sum(r_child²)` enforced via a post-topology pass that walks tips→root. More biologically faithful — trunks grow thick only where they actually feed many children, not just because they sit at depth 0. Geometric taper is a stand-in; Murray's is the target end state. Deferred purely because (a) it requires a per-frame tree walk (cheap at current scale but new code), (b) we want to see geometric taper break under real scenes before committing to the upgrade. Tracked in `doc/todo.md`.
 - **Closest-point-on-segment distance.** Replace point-point distance with point-on-polyline-segment distance for thin-branch crossings. Would need neighbour prim iteration in the kernel.
 - **Vigor-aware collision.** When a tip is repelled into stasis, let the pressure accumulate and spawn a lateral that escapes the tangle. Couples self_collide to vigor's lateral_pressure — nice emergent behaviour, but load of tuning. Revisit after baseline self_collide lands and feels right.
 
