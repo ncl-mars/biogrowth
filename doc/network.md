@@ -2,7 +2,7 @@
 
 **Status:** documents the **post-physics-refactor** target state (see [biogrowth-plan.md](./biogrowth-plan.md)). Live code still reflects the pre-refactor direct-step model until Stage 1 ships. Re-verify node names/prefixes against AppData\Temp after each checkpoint.
 
-Last updated: 2026-04-20 (post-vigor landed).
+Last updated: 2026-04-20 (post-self_collide landed).
 
 ### Two-era model
 - **Growth era (this network).** SCA solver grows the tree. Only **tips** integrate under physics; interior nodes freeze on losing tip status. Polyline coherence preserved by construction.
@@ -58,8 +58,10 @@ Indexing: 0-based throughout this doc (matches Houdini's native convention — `
               |                                    |                        |
        [OpenCL: attract]                           |                        |
               |                                    |                        |
-       (future soft contributors — surface / density / photo —              |
-        wire input 1 to the constraints bus, write into acc_*)              |
+       [OpenCL: surface / density / photo]                                  |
+              |  (soft contributors, input 1 = constraints bus, write acc_*) |
+       [OpenCL: self_collide]                                                |
+              |  (27-cell self-repulsion; ancestor walk via parent_id)       |
               |                                                             |
        [OpenCL: integrate]  ←──────── input 1 ──────────────────────────────
               |           (fused: acc_* sum + avoid + Euler + collision)
@@ -120,6 +122,8 @@ Attract owns the `att_*` accumulator exclusively. Writes to interior nodes are h
 ### VDB contributor pattern
 
 **Soft contributors (future `surface` / `density` / `photo`).** Separate OCL nodes between `attract` and `integrate`. Inputs: Input 0 = main geometry (work-item count), Input 1 = constraints bus (solver Input 2 via `import_constraints` Object Merge). Binding: `#bind vdb <name> float input=1 read` (scalar) or `float3` (vector). Sampling: `@<name>.worldSample(P)` / `@<name>.worldGradient(P)` (cnanovdb-backed). Force contract: skip non-tips → compute `normalized_dir × <name>_strength × optional_weight` → `bg_atomic_add_dir` into `acc_*`. Order commutative.
+
+**self_collide (OpenCL @KERNEL) — tip-only self-repulsion.** Tips-only filter. 27-cell search over the same grid as attract. For each candidate: distance check first (`d2 < (r_me + r_other)²`), then bidirectional `parent_id` walk up to `ancestor_hops` levels — skip if either chain reaches the other. Force = Σ `normalize(delta) × (1 - smoothstep(0, r_sum, d))`, scaled by `self_collide_strength`, atomic-added into `acc_*`. Unit-dir contract opt-out (sum of weighted vectors; multiple near neighbours push harder than one). Per-node radius: `f@branch_radius`, seed = `base_radius`, mainline inherits unchanged, lateral multiplies by `taper_decay`. Murray's rule is a planned follow-up — see [todo.md](./todo.md) and [self-collide.md](./self-collide.md).
 
 **Wall handling (`avoid` + `collision`) is fused into `integrate`.** Both read the same `collision_sdf` and form a single "wall" subsystem; separating them cost 3× kernel dispatches and 3× full-point filter with no architectural benefit. The fused kernel's stages 2 (avoid) and 4 (collision) do the work — see the integrate section. Only the `integrate` node needs Input 1 wired to the collision bus (solver Input 3).
 
@@ -220,6 +224,7 @@ Strips transient grid attribs before feedback: `cell_count`, `cell_start`, `cell
 - Attract accumulator (reset on tips by integrate, on interior by vigor_accumulate): `i@att_ix/iy/iz`, `i@att_count`.
 - Shared contributors accumulator (reset every frame by integrate): `i@acc_ix/iy/iz`.
 - Vigor state: `i@split_depth` (bifurcation count; seed=0, increments on lateral spawn only), `f@lateral_pressure` (interior pull accumulator, reset on lateral spawn), `v@last_acc_force` (direction of last accumulated pull, used to orient lateral child).
+- Self-collide state: `i@parent_id` (ptnum of parent on spawn; seed=-1), `f@branch_radius` (per-node radius; seed=`base_radius`, mainline inherits unchanged, lateral multiplies by `taper_decay`).
 
 **Attractors:** `P`, `is_tree_node=0`, `is_attractor=1`, `active=1`, `closest_node` (debug/viz).
 
@@ -261,3 +266,8 @@ See the plan's "Force contract enforcement" guardrail for failure modes.
 | `vigor_phase_stride` | int | 1 | phase stagger; frame offset = `split_depth × this` |
 | `vigor_base_threshold` | float | 0.5 | `lateral_pressure` required at depth 0 to sprout a lateral |
 | `vigor_penalty` | float | 1.0 | threshold growth per depth: `base × (1 + d × penalty)` |
+| `base_radius` | float | 0.05 | seed `branch_radius`; must be ≤ `perception_radius` (ideally ≤ `0.5 × perception_radius`) |
+| `taper_decay` | float | 0.8 | per-bifurcation radius multiplier on lateral spawn |
+| `self_collide_strength` | float | 1.0 | scales the self-collide force |
+| `self_collide_range` | float | 1.0 | multiplier on `r_me + r_other` — personal-space buffer (>1 = buffer, <1 = overlap allowed) |
+| `ancestor_hops` | int | 4 | bidirectional `parent_id` walk depth for ancestor exclusion |

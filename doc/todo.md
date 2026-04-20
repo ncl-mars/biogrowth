@@ -4,12 +4,9 @@
 
 - **VDB constraints** (feature/vdb-constraints, 2026-04-19/20): Stage 1 avoid+collision fused into integrate, Stages 2–4 surface / density / photo as plugin contributors. Plan in [vdb-constraints.md](vdb-constraints.md).
 - **Vigor** (feature/vigor, 2026-04-20): depth-cycled grid filter + pressure-gated lateral branching. Plan in [vigor.md](vigor.md).
+- **Self-collide** (feature/self-collide, 2026-04-20): per-tip 27-cell repulsion with bidirectional `parent_id` ancestor walk; per-node `branch_radius` with geometric taper. Plan in [self-collide.md](self-collide.md).
 
-## Next: Phase 3a — self-collision (inside solver)
-
-`self_collide` OCL contributor — per-tip 27-cell nearest-node repulsion with short-hop ancestor exclusion via `parent_id`. Replaces the earlier Sweep→voxelize→feedback-VDB approach (too heavy, per-frame stale). Branch radius attribute driven by taper, shared with downstream Sweep.
-
-## Then: Phase 3b — meshing (outside solver)
+## Next: Phase 3b — meshing (outside solver)
 
 Taper radius per node + Sweep SOP meshing → tubes. `branch_radius` is authored in Phase 3a (self_collide); Phase 3b just consumes it. See `vdb-constraints.md` "Phase 3 (out of scope)" section.
 

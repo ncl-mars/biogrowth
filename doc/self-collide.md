@@ -17,7 +17,7 @@ The shift from VDB-based to node-based self-collision also opens the door to thi
 ## Design decisions (user-confirmed)
 
 - **Per-node `branch_radius`, depth-driven.** `base_radius * pow(taper_decay, split_depth)`. Mainline arc-spawn inherits parent's radius unchanged (straight shafts don't thin); lateral spawn applies `taper_decay` (true bifurcations thin the daughter). Downstream Sweep reads the same attribute — authored once, consumed twice. Folds the earlier "Phase 3b taper" work into Phase 3a because radius is now load-bearing for collision.
-- **Pair metric: `d < self.branch_radius + other.branch_radius`.** Sphere-sphere. No separate global radius parm — redundant.
+- **Pair metric: `d < (self.branch_radius + other.branch_radius) × self_collide_range`.** Sphere-sphere with a global range multiplier. Default `self_collide_range = 1.0` = physical contact only. `>1` = personal-space buffer that scales with thickness (trunks get proportionally more buffer than twigs); `<1` = allow overlap. Kept as a multiplier (not additive) so the knob is scale-invariant across the tree's radius range. The falloff's zero point moves with `r_sum`, so the buffer zone inherits the smoothstep for free.
 - **Ancestor exclusion via short-hop `parent_id` walk, bidirectional.** Walk up from self's `parent_id` chain for N hops (N=4 default); if any ancestor equals the candidate, skip. Then walk from candidate's chain for N hops; if any equals self, skip. Covers immediate lineage (parent, grandparent, great-grandparent, great-great-grandparent) — beyond that, geometric distance handles exclusion naturally. Cost: 2N memory loads per candidate pair in the worst case; cheap at scale.
 - **Written as a tip-only soft contributor.** Same pattern as surface/density/photo: filter on `is_tree_node && is_tip`, atomic-add `normalized_dir × strength × weight` into `acc_*`. Commutative with other soft contributors. Position in pipeline: after the VDB contributors, before integrate. Order doesn't matter mathematically (all atomic-adds) but keeping it last makes the graph readable.
 - **Falloff: smoothstep.** `weight = 1 - smoothstep(0, r, d)` where `r = self.branch_radius + other.branch_radius`. Matches the falloff shape used by surface/density/avoid — C¹-continuous, zero at r, one at d=0.
@@ -54,6 +54,7 @@ The shift from VDB-based to node-based self-collision also opens the door to thi
 #bind detail cell_size             float  read
 
 #bind parm self_collide_strength   float  val=1.0
+#bind parm self_collide_range      float  val=1.0
 #bind parm ancestor_hops           int    val=4
 
 @KERNEL
@@ -96,7 +97,7 @@ The shift from VDB-based to node-based self-collision also opens the door to thi
             float3 P_other = vload3(other, all_P);
             float3 delta   = P_me - P_other;
             float  d2      = dot(delta, delta);
-            float  r_sum   = r_me + all_r[other];
+            float  r_sum   = (r_me + all_r[other]) * @self_collide_range;
             if (d2 >= r_sum * r_sum) continue;
 
             // Bidirectional ancestor walk (only for candidates in range).
@@ -180,7 +181,7 @@ All four soft contributors before integrate are commutative (atomic-add to `acc_
 
 ## Numerical / tuning notes
 
-- **`base_radius` must be ≤ `perception_radius`.** Otherwise the 27-cell search won't cover the whole collision range. Document on the solver parm. Recommended: `base_radius ≤ 0.5 * perception_radius` so taper doesn't push any candidate outside the grid window. Enforced via a Python pre-sim warning log (not a hard clamp — artists may want to push it and see what happens).
+- **Effective range must fit the grid window: `base_radius × self_collide_range ≤ perception_radius`.** Otherwise the 27-cell search misses candidates within the buffer. Recommended: `base_radius × self_collide_range ≤ 0.5 × perception_radius` so taper doesn't push any candidate outside the window. Enforced via a Python pre-sim warning log (not a hard clamp — artists may want to push it and see what happens).
 - **`ancestor_hops = 4`** is a compromise. Too low: immediate lineage leaks (tip repels from parent). Too high: distant ancestors (which should be repelled) get excluded. Test scenes with long straight trunks — if a tip at depth 10 on the same trunk doesn't repel from depth 2, bump the hop count or add a distance fallback (skip only if chain-distance AND geometric-distance are both small).
 - **Force magnitude is unbounded in dense tangles.** A node in the middle of a dense cluster could sum dozens of repulsion vectors, producing huge `acc_*`. Integrate's `max_speed` clamp is the backstop, but it's worth keeping `self_collide_strength` modest by default.
 - **Taper artifact under geometric decay (v1).** `base_radius * pow(taper_decay, split_depth)` means two laterals from a depth-5 parent get the same radius regardless of how many children the parent actually has. A sparsely-branched parent looks indistinguishable from a densely-branched one. Murray's rule (Future Extensions) is the proper fix; v1 accepts the artifact because it's cosmetic and only visible in scenes with wildly uneven branching.

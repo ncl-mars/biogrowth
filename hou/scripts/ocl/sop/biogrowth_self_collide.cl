@@ -29,9 +29,10 @@
 #bind detail cell_size             float  read
 
 #bind parm self_collide_strength   float  val=1.0
+#bind parm self_collide_range      float  val=1.0
 #bind parm ancestor_hops           int    val=4
 
-@KERNEL
+@KERNEL 
 {
     if (@is_tree_node < 0.5) return;
     if (@is_tip       < 0.5) return;
@@ -71,7 +72,7 @@
             float3 P_other = vload3(other, all_P);
             float3 delta   = P_me - P_other;
             float  d2      = dot(delta, delta);
-            float  r_sum   = r_me + all_r[other];
+            float  r_sum   = (r_me + all_r[other]) * @self_collide_range;
             if (d2 >= r_sum * r_sum) continue;
 
             // Bidirectional ancestor walk (only for in-range candidates).
