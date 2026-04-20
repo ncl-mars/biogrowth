@@ -9,9 +9,11 @@
 // lateral_pressure, and stores the direction in last_acc_force so topology's
 // future lateral-spawn path can orient the new tip.
 //
-// Does NOT reset att_*. Topology's classical SCA interior-branching path
-// still consumes those as before. Stage 3 will swap topology's trigger for
-// a lateral_pressure threshold and take over the reset.
+// Resets att_* after reading. Under vigor, topology's lateral-spawn gate
+// is the threshold (not att_count>0), so it only fires every N frames —
+// att_* would compound across frames if we didn't reset here. Classical
+// SCA used topology's per-frame interior branching as the reset mechanism;
+// vigor owns the interior-accumulator lifecycle now.
 //
 // Why att_* and not acc_*:
 //   Soft contributors (surface/density/photo) early-return on is_tip<0.5,
@@ -24,10 +26,10 @@
 #bind point  &P                   float3
 #bind point   is_tree_node        int    read
 #bind point   is_tip              int    read
-#bind point   att_ix              int    read
-#bind point   att_iy              int    read
-#bind point   att_iz              int    read
-#bind point   att_count           int    read
+#bind point  &att_ix              int
+#bind point  &att_iy              int
+#bind point  &att_iz              int
+#bind point  &att_count           int
 #bind point  &lateral_pressure    float
 #bind point  &last_acc_force      float3
 
@@ -41,4 +43,7 @@
 
     @lateral_pressure.set(@lateral_pressure + length(f) * @TimeInc);
     @last_acc_force.set(f);
+
+    // Reset interior accumulators (see header).
+    @att_ix.set(0); @att_iy.set(0); @att_iz.set(0); @att_count.set(0);
 }

@@ -56,25 +56,24 @@ inline float3 bg_decode_dir(int ix, int iy, int iz) {
 //
 // Interior tree nodes re-enter the uniform grid (and hence attract's search
 // space) on a duty cycle keyed by their bifurcation depth. Depth 0 every
-// frame, depth 1 every 2, depth 2 every 4, … capped at 2^VIGOR_DEPTH_CAP.
+// frame, depth 1 every 2, depth 2 every 4, … capped at 2^depth_cap.
 //
-// `phase = depth * VIGOR_PHASE_STRIDE` staggers which depth-N nodes appear
-// on which frame, so populations don't pulse (all-in / all-out per period).
+// `phase = depth * phase_stride` staggers which depth-N nodes appear on
+// which frame, so populations don't pulse (all-in / all-out per period).
 //
 // Tips are exempt — the growth frontier is maximally vigorous by definition
 // and always participates. Callers should test `is_tip` separately before
 // invoking this helper.
 //
-// Both `grid_count` and `grid_scatter` MUST apply the same predicate — the
-// scatter relies on offsets laid out by count; disagreement corrupts the grid.
+// Both `grid_count` and `grid_scatter` MUST apply the same predicate with
+// the same parameters — the scatter relies on offsets laid out by count;
+// disagreement corrupts the grid.
 // ---------------------------------------------------------------------------
-#define VIGOR_DEPTH_CAP    2
-#define VIGOR_PHASE_STRIDE 1
-
-inline bool bg_grid_eligible(int split_depth, int frame) {
-    int d      = min(split_depth, VIGOR_DEPTH_CAP);
+inline bool bg_grid_eligible(int split_depth, int frame,
+                             int depth_cap, int phase_stride) {
+    int d      = min(split_depth, depth_cap);
     int period = 1 << d;
-    int phase  = split_depth * VIGOR_PHASE_STRIDE;
+    int phase  = split_depth * phase_stride;
     return ((frame + phase) % period) == 0;
 }
 
