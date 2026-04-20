@@ -10,9 +10,11 @@ Answer the three open questions at the bottom of that doc (gradient support, inp
 
 Branch: `feature/vigor` (to be cut from `develop` after VDB constraints land). Plan in [vigor.md](vigor.md). Two coupled mechanisms gated on `i@split_depth` (bifurcations only): depth-cycled grid participation filter + `lateral_pressure` accumulator that sprouts laterals when it crosses a depth-scaled threshold. Sequenced after VDB constraints so the environmental-response layer is stable before layering in a qualitatively new growth behaviour (frontier-only → frontier + reactive interior).
 
-## Then: Phase 3 — Post-sim meshing
+## Then: Phase 3 — Self-collision + meshing
 
-Taper radius per node + Sweep SOP meshing (outside the solver). See `vdb-constraints.md` "Phase 3 (out of scope)" section.
+Inside-solver: `self_collide` OCL contributor — per-tip 27-cell nearest-node repulsion with short-hop ancestor exclusion via `parent_id`. Replaces the earlier Sweep→voxelize→feedback-VDB approach (too heavy, per-frame stale). Branch radius attribute driven by taper, shared with downstream Sweep.
+
+Outside-solver: taper radius per node + Sweep SOP meshing → tubes. See `vdb-constraints.md` "Phase 3 (out of scope)" section.
 
 ---
 

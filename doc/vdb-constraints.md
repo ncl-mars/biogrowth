@@ -59,7 +59,7 @@ if type != 0 and dot(v, n) < 0:
 - `avoid_weight` = scalar VDB for soft-force modulation. Uniform: constant 1. Per-region: paint, voronoi-key, noise.
 - `response_type` = scalar VDB encoding `{0,1,2,3}` (none/stop/slide/rebound) keyed by collider region. Authored via voronoi + attribute transfer or a switch per SDF primitive before the Combine.
 
-**Why first:** single conceptual feature (avoid+collision), easy to verify (tips curve around a sphere, don't penetrate it, slide along a plane). Unified-SDF pattern also generalizes cleanly: Phase 3 self-collision composites the swept-tubes proxy SDF into `collision_sdf` upstream.
+**Why first:** single conceptual feature (avoid+collision), easy to verify (tips curve around a sphere, don't penetrate it, slide along a plane).
 
 ### 2. Surface-project — *attract to isosurface*
 **Input:** SDF VDB (reuse or separate — parm-bound).
@@ -159,7 +159,7 @@ VDB buses never enter sim feedback — they're read-only secondary inputs, match
 Mentioned for continuity, not built here:
 - **Taper radius per node** — per-node float attribute driven by depth/age, consumed by the downstream Sweep SOP to give each polyline a thickness profile.
 - **Sweep meshing** — outside the solver, turns polylines into tubes. Material/render setup downstream.
-- **Self-collision via Sweep-proxy VDB** — feedback loop: every N frames, voxelize the swept tubes into an "occupied" VDB and feed it back in as an extra collision SDF. Prevents branches from crossing each other at scale.
+- **Self-collision via nearest-branch repulsion** — new OCL contributor `self_collide`, lives inside the solver alongside surface/density/photo. For each tip, 27-cell neighbor search over tree nodes (reuses the existing grid); skip self + near-ancestors via a short `parent_id` hop walk (4–5 hops covers "immediate lineage," beyond that geometric distance handles exclusion naturally); accumulate soft repulsion force when a non-ancestor node is within `branch_radius`. Writes to `acc_*` like any other soft contributor. Replaces the earlier proposal of a Sweep→voxelize→feedback-VDB loop: per-frame updates instead of N-frame stale, no meshing in the hot loop, fits the plugin chain rather than bolting on a separate subsystem. Branch radius is the same per-node attribute driving downstream Sweep, so the data is authored once. Edge case (thin branch crossing between sampled nodes on an older polyline) is handled by upgrading point-distance to closest-point-on-segment if it shows up visually.
 
 ## Future extensions
 
