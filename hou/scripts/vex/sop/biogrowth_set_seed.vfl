@@ -8,10 +8,8 @@ i@att_iy    = 0;
 i@att_iz    = 0;
 i@att_count = 0;
 
-// Shared accumulator for VDB / other contributors
-i@acc_ix = 0;
-i@acc_iy = 0;
-i@acc_iz = 0;
+// Shared accumulator for VDB / other contributors (plain float3, single-writer per dest)
+v@acc = {0, 0, 0};
 
 // Physics state
 v@velocity        = {0, 0, 0};

@@ -14,9 +14,7 @@ if (i@is_tip == 1 && f@arc_since_spawn >= chf("step_size")) {
     setpointattrib(0, "att_iy",    child, 0);
     setpointattrib(0, "att_iz",    child, 0);
     setpointattrib(0, "att_count", child, 0);
-    setpointattrib(0, "acc_ix",    child, 0);
-    setpointattrib(0, "acc_iy",    child, 0);
-    setpointattrib(0, "acc_iz",    child, 0);
+    setpointattrib(0, "acc",       child, {0, 0, 0});
 
     int prim = addprim(0, "polyline");
     addvertex(0, prim, @ptnum);
@@ -48,9 +46,7 @@ if (i@is_tip == 0 && i@att_count > 0) {
     setpointattrib(0, "att_iy",    child, 0);
     setpointattrib(0, "att_iz",    child, 0);
     setpointattrib(0, "att_count", child, 0);
-    setpointattrib(0, "acc_ix",    child, 0);
-    setpointattrib(0, "acc_iy",    child, 0);
-    setpointattrib(0, "acc_iz",    child, 0);
+    setpointattrib(0, "acc",       child, {0, 0, 0});
 
     int prim = addprim(0, "polyline");
     addvertex(0, prim, @ptnum);
@@ -58,5 +54,5 @@ if (i@is_tip == 0 && i@att_count > 0) {
 
     // Reset parent's accumulators so it doesn't re-spawn every frame.
     i@att_ix = 0; i@att_iy = 0; i@att_iz = 0; i@att_count = 0;
-    i@acc_ix = 0; i@acc_iy = 0; i@acc_iz = 0;
+    v@acc = {0, 0, 0};
 }

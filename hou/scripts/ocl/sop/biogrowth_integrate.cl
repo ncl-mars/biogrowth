@@ -39,9 +39,7 @@
 #bind point  &att_iy            int
 #bind point  &att_iz            int
 #bind point  &att_count         int
-#bind point  &acc_ix            int
-#bind point  &acc_iy            int
-#bind point  &acc_iz            int
+#bind point  &acc               float3
 
 #bind vdb    collision_sdf      float  input=1 read optional
 #bind vdb    avoid_weight       float  input=1 read optional
@@ -70,7 +68,7 @@
     if (@att_count > 0) {
         att_force = bg_decode_dir(@att_ix, @att_iy, @att_iz) / (float)@att_count;
     }
-    float3 shared_force  = bg_decode_dir(@acc_ix, @acc_iy, @acc_iz);
+    float3 shared_force  = @acc;
     float3 tropism_force = bg_safe_normalize(@tropism) * @tropism_strength;
 
     float3 a = att_force + shared_force + tropism_force;
@@ -138,5 +136,5 @@
     @arc_since_spawn.set(arc);
 
     @att_ix.set(0); @att_iy.set(0); @att_iz.set(0); @att_count.set(0);
-    @acc_ix.set(0); @acc_iy.set(0); @acc_iz.set(0);
+    @acc.set((float3)(0.0f, 0.0f, 0.0f));
 }

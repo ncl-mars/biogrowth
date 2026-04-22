@@ -31,9 +31,7 @@
 #bind point  &P              float3
 #bind point   is_tree_node   int    read
 #bind point   is_tip         int    read
-#bind point  &acc_ix         int
-#bind point  &acc_iy         int
-#bind point  &acc_iz         int
+#bind point  &acc            float3
 
 #bind vdb    surface_sdf     float  input=1 read optional
 
@@ -58,8 +56,5 @@
     float  weight = 1.0f - smoothstep(0.0f, @surface_range, absD);
     float3 f      = dir * (@surface_strength * weight);
 
-    __global int* adx = (__global int*)@acc_ix.data;
-    __global int* ady = (__global int*)@acc_iy.data;
-    __global int* adz = (__global int*)@acc_iz.data;
-    bg_atomic_add_dir(adx, ady, adz, get_global_id(0), f);
+    @acc.set(@acc + f);
 }

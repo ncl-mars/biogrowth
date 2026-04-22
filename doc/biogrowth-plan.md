@@ -25,15 +25,15 @@ Branch: `feature/physics` (already checked out, branched from `feature/vdb-const
 
 - **Only tips integrate.** The integrate kernel early-returns on non-tips. Interior nodes are frozen. This makes the whole plan robust by construction: no drift → no broken polylines. Force contributors are expected to skip non-tips on their side too (cheap early-return in the inner loop) — writing to non-tip accumulators is harmless but wasteful.
 - **Child velocity inheritance is configurable.** Expose `child_velocity_inherit` (float parm, 0..1, default 0.5) on the solver. `child.v = parent.v * child_velocity_inherit`. Leaves room later for an envelope/falloff generator driving this per-node by depth, local density, or age.
-- **Attract has its own accumulator; all other contributors share a second one.** `attract` writes to `att_ix/iy/iz` and increments `att_count`. Integrate averages attract's sum by `att_count` so a tip chosen by 50 attractors doesn't get 50× the force of a tip chosen by 1. **All other contributors** (tropism v1; future VDB chain) atomic-add `normalized_dir × strength_parm` into a shared `acc_ix/iy/iz` — no count, no averaging, just raw vector sum. Each contributor's strength parm is its own knob; composition is linear addition. This keeps attract's coverage-averaging semantics intact without diluting other contributors.
+- **Attract has its own accumulator; all other contributors share a second one.** `attract` writes to `att_ix/iy/iz` and increments `att_count` via int-fixed-point atomics (attractors genuinely race on picking the same tip). Integrate averages attract's sum by `att_count` so a tip chosen by 50 attractors doesn't get 50× the force of a tip chosen by 1. **All other contributors** (tropism v1; future VDB chain) write `normalized_dir × strength_parm` into a shared `v@acc` (plain float3) via `@acc.set(@acc + force)` — no count, no averaging, just raw vector sum. No atomic is needed because every contributor writes to its own point (single-writer-per-destination). Each contributor's strength parm is its own knob; composition is linear addition. Reintroduce the int-atomic pattern locally on any future cross-point contributor (pairwise self-collide, dominance suppression).
 - **`attract` is winner-take-all over *any* tree node (classical SCA).** Each attractor picks the overall closest tree-node (tip or interior) within `perception_radius`. Writing to interior nodes is how classical SCA produces side-branches: an interior trunk-node that happens to be the closest thing to a fresh attractor accumulates signal and spawns a new tip on the next topology pass. Restricting attract to tips-only eliminates this mechanism → single-trunk growth only. **This was a design revision (Stage 1b):** the earlier plan filtered candidates by `is_tip<1` and produced no branching; we reverted the filter.
 - **Interior nodes accumulate attract signal but don't move.** Integrate still early-returns on `is_tip<1` — only tips integrate. Interior accumulators are consumed by `topology`'s interior-branching path (see Per-Kernel Changes), which spawns a new tip-child at the interior node's position when `att_count > 0`, then resets the parent's accumulators. This preserves polyline coherence (interior geometry never moves) while restoring branching.
 - **Tip detection via `i@is_tip`** maintained in `topology`: seed has `is_tip=1`; on spawn, parent → `is_tip=0`, child → `is_tip=1`. O(1), no graph walk.
 - **Semi-implicit Euler** with damping and velocity clamp: `v = (v + a*dt) * max(0, 1 - damping*dt); |v| = min(|v|, max_speed); P += v*dt`. See Integrator Survey section for why this over Verlet / RK4 / explicit Euler.
 - **Arc-length spawning** replaces `did_grow`: each node accumulates `arc_since_spawn += length(v*dt)`; topology spawns when `>= step_size` and subtracts `step_size` (preserves overshoot, drift-free under variable `dt`).
 - **`is_arrived`, `target_P`, `did_grow`, `new_P` all disappear.** Walking and arrived collapse into "integrate under physics."
-- **Force contract:** contributors emit `normalized_direction × strength_parm` before atomic-add. Scope (tips-only vs. any tree node) is per-contributor: **attract writes to any tree node** (drives branching); tropism is inline in integrate (tips-only by construction); future VDB contributors choose their own scope. Accumulators on interior nodes that don't trigger branching must still be reset per-frame (today this is safe because only attract writes to interior, and topology resets `att_*` when it branches; a future contributor writing to `acc_*` on interiors would need a reset path — see Stage 2 gotcha).
-- **Fixed-point scale for force sums:** drop from `BG_DIR_SCALE=1e6` to `1e4`. At 1e6, int32 saturates at ~2140 unit-vectors — hotspot nodes near the seed can exceed this. 1e4 gives ~214k headroom with plenty of precision for force directions.
+- **Force contract:** contributors emit `normalized_direction × strength_parm` before writing. Scope (tips-only vs. any tree node) is per-contributor: **attract writes to any tree node** (drives branching); tropism is inline in integrate (tips-only by construction); future VDB contributors choose their own scope. Accumulators on interior nodes that don't trigger branching must still be reset per-frame (today this is safe because only attract writes to interior, and topology resets `att_*` when it branches; a future contributor writing to `v@acc` on interiors would need a reset path — see Stage 2 gotcha).
+- **Fixed-point scale for `att_*`:** drop from `BG_DIR_SCALE=1e6` to `1e4`. At 1e6, int32 saturates at ~2140 unit-vectors — hotspot nodes near the seed can exceed this. 1e4 gives ~214k headroom with plenty of precision for force directions. `v@acc` is plain float3 — no scaling.
 
 ## Integrator Survey
 
@@ -48,7 +48,7 @@ Spun out to [physics.md](./physics.md) — full candidate comparison, decision r
 - `f@arc_since_spawn` (float, init 0)
 - `i@is_tip` (int, seed init 1)
 - `i@att_ix, i@att_iy, i@att_iz, i@att_count` — attract-only accumulator (winner-sum + count for averaging)
-- `i@acc_ix, i@acc_iy, i@acc_iz` — shared accumulator for all other contributors (raw vector sum, no count)
+- `v@acc` — shared float3 accumulator for all other contributors (raw vector sum, single-writer-per-destination, no atomic)
 
 **Tree nodes — rename:**
 - `grow_dir_ix/iy/iz` → `att_ix/iy/iz` (the existing attract accumulator is now attract-only, hence the `att_` prefix)
@@ -58,7 +58,7 @@ Spun out to [physics.md](./physics.md) — full candidate comparison, decision r
 - `is_arrived`, `target_P`, `did_grow`, `new_P`
 
 **Topology propagation on spawn:**
-- child: `P` = parent.P, `v` = parent.v × `child_velocity_inherit`, `arc_since_spawn=0`, `att_*=0`, `acc_*=0`, `is_tip=1`, `is_tree_node=1`, `active=1`, `birth_time=@Time`
+- child: `P` = parent.P, `v` = parent.v × `child_velocity_inherit`, `arc_since_spawn=0`, `att_*=0`, `acc={0,0,0}`, `is_tip=1`, `is_tree_node=1`, `active=1`, `birth_time=@Time`
 - parent: `is_tip=0`, `arc_since_spawn -= step_size`, `velocity={0,0,0}` (no longer a tip → won't integrate → freeze explicitly to avoid stale v leaking into any debug viz)
 
 ## Pipeline
@@ -94,7 +94,7 @@ grid_bounds → grid_count → prefix_sum → grid_scatter
 - `closest_node` write is kept for debug/viz; can be dropped if unused.
 
 ### `integrate` (new — replaces `grow`)
-- Bindings: `&P, &velocity, &att_ix/iy/iz, &att_count, &acc_ix/iy/iz, &arc_since_spawn, is_tree_node int read, is_tip int read`.
+- Bindings: `&P, &velocity, &att_ix/iy/iz, &att_count, &acc (float3), &arc_since_spawn, is_tree_node int read, is_tip int read`.
 - Parms: `damping` (float, default 2.0), `max_speed` (float, default `2 * step_size / nominal_dt`), `tropism` (float3, default {0,-1,0}), `tropism_strength` (float, default 0.0 — off by default, since default behaviour should be SCA-driven shape, not biased), `step_size` (kept as topology rhythm parm).
 - Body:
   ```
@@ -108,7 +108,7 @@ grid_bounds → grid_count → prefix_sum → grid_scatter
   }
 
   // Shared contributors (future VDB chain): raw vector sum, each already scaled
-  float3 shared_force = bg_decode_dir(@acc_ix, @acc_iy, @acc_iz);
+  float3 shared_force = @acc;
 
   // Built-in tropism — inline because it's cheap and needs no grid access
   float3 tropism_force = bg_safe_normalize(@tropism) * @tropism_strength;
@@ -127,7 +127,7 @@ grid_bounds → grid_count → prefix_sum → grid_scatter
 
   // Reset accumulators for next frame
   @att_ix.set(0); @att_iy.set(0); @att_iz.set(0); @att_count.set(0);
-  @acc_ix.set(0); @acc_iy.set(0); @acc_iz.set(0);
+  @acc.set((float3)(0.0f, 0.0f, 0.0f));
   ```
 - Invariant: single writer per node; no cross-point reads.
 - Composition math: `a = (att_sum / att_count) + Σ_i (contributor_i_dir × contributor_i_strength) + (trop_dir × trop_strength)`. Each contributor owns its strength; attract's coverage-averaging is isolated to the `att_*` slot.
@@ -141,7 +141,7 @@ grid_bounds → grid_count → prefix_sum → grid_scatter
 - **Interior branching path:** `i@is_tip == 0 && i@att_count > 0` → interior node has been targeted by ≥1 attractor. Spawn new tip at parent's P.
   - Decode direction: `vector dir = normalize(set((float)i@att_ix, (float)i@att_iy, (float)i@att_iz));` (scale factor cancels under normalize — no need to touch `BG_DIR_SCALE` in VEX).
   - Child: same attribs as tip-extension child, but `velocity = dir * 1e-3` (tiny nudge — enough to make the child strictly closer to the attractor next frame than the parent; integrator accelerates it from there).
-  - Parent: reset `i@att_ix=0; i@att_iy=0; i@att_iz=0; i@att_count=0; i@acc_ix=0; i@acc_iy=0; i@acc_iz=0;` — parent remains interior. Reset prevents re-spawn pile-up next frame.
+  - Parent: reset `i@att_ix=0; i@att_iy=0; i@att_iz=0; i@att_count=0; v@acc={0,0,0};` — parent remains interior. Reset prevents re-spawn pile-up next frame.
 - No `did_grow` / `new_P` writes anywhere.
 - **Why the nudge is velocity, not position:** segment starts at length 0 (parent and child at same P), which matches the tip-extension path. The integrator grows the segment over the child's lifetime.
 
@@ -155,7 +155,7 @@ grid_bounds → grid_count → prefix_sum → grid_scatter
 
 ### `set_seed` (outside solver)
 - Remove: `is_arrived=1`, `target_P=P`, `new_P=0`, `did_grow=0`, `grow_count=0`, `grow_dir_ix/iy/iz=0`.
-- Add: `v@velocity={0,0,0}`, `f@arc_since_spawn=0`, `i@is_tip=1`, `i@att_ix=0; i@att_iy=0; i@att_iz=0; i@att_count=0;`, `i@acc_ix=0; i@acc_iy=0; i@acc_iz=0;`.
+- Add: `v@velocity={0,0,0}`, `f@arc_since_spawn=0`, `i@is_tip=1`, `i@att_ix=0; i@att_iy=0; i@att_iz=0; i@att_count=0;`, `v@acc={0,0,0};`.
 - Keep: `is_tree_node=1, is_attractor=0, active=1`.
 
 ### `set_attractor` (outside solver)
@@ -174,13 +174,13 @@ grid_bounds → grid_count → prefix_sum → grid_scatter
 - **max_speed × dt ≪ many node-lengths.** Otherwise one frame traverses far and polylines zig-zag visually.
 - **BG_DIR_SCALE=1e4** — gives ~214k unit-vectors of headroom at int32 max; safe for hotspot nodes.
 - **First-frame bootstrap.** Seed has `v=0` and `is_tip=1`. Attract writes `att_*` → integrate produces v. Works as long as attractors exist within `perception_radius` of the seed on frame 1.
-- **Force contract enforcement.** Every contributor must pre-normalize and scale by its own strength parm, and skip non-tips. Violations → magnitude blow-up near strong gradients (e.g. a raw `1/d²` obstacle field written into `acc_*` would dominate other contributors in the shared sum).
+- **Force contract enforcement.** Every contributor must pre-normalize and scale by its own strength parm, and skip non-tips. Violations → magnitude blow-up near strong gradients (e.g. a raw `1/d²` obstacle field written into `v@acc` would dominate other contributors in the shared sum).
 - **Two-era boundary.** Nothing in the growth-era solver should try to move interior nodes. That work belongs to the downstream mechanical deformer. If you find yourself wanting to, add it to the deformer, not here.
 
 ## Staged Sequence
 
 ### Stage 0 — Schema migration, no behaviour change
-- Update `set_seed` snippet: add `velocity`, `arc_since_spawn`, `is_tip=1` init; rename `grow_dir_*/grow_count` → `att_*/att_count` in the init list; add `acc_*=0` (new, inert in Stage 0).
+- Update `set_seed` snippet: add `velocity`, `arc_since_spawn`, `is_tip=1` init; rename `grow_dir_*/grow_count` → `att_*/att_count` in the init list; add `acc={0,0,0}` (new, inert in Stage 0).
 - Update `topology` snippet: set `is_tip=1` on child, `is_tip=0` on parent (no other behavior change).
 - Rename `grow_dir_ix/iy/iz` → `att_ix/iy/iz` and `grow_count` → `att_count` in `attract` and `grow` kernels (find/replace in snippets).
 - Drop `BG_DIR_SCALE` to `1e4` in `biogrowth.cl`. Re-render a frame — visual identical (scale is internal to accumulator, decoded before normalize).

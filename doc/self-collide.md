@@ -42,9 +42,7 @@ The shift from VDB-based to node-based self-collision also opens the door to thi
 #bind point   is_tip               int    read
 #bind point   parent_id            int    read
 #bind point   branch_radius        float  read
-#bind point  &acc_ix               int
-#bind point  &acc_iy               int
-#bind point  &acc_iz               int
+#bind point  &acc                  float3
 
 #bind detail cell_count            int[]  read
 #bind detail cell_start            int[]  read
@@ -125,10 +123,7 @@ The shift from VDB-based to node-based self-collision also opens the door to thi
 
     force *= @self_collide_strength;
 
-    __global int* adx = (__global int*)@acc_ix.data;
-    __global int* ady = (__global int*)@acc_iy.data;
-    __global int* adz = (__global int*)@acc_iz.data;
-    bg_atomic_add_dir(adx, ady, adz, me, force);
+    @acc.set(@acc + force);
 }
 ```
 
