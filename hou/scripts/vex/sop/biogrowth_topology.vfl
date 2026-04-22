@@ -30,6 +30,9 @@ if (i@is_tip == 1 && f@arc_since_spawn >= chf("step_size")) {
     setpointattrib(0, "is_lateral_start", child, 0);
     setpointattrib(0, "murray_acc", child, 0);
 
+    // allometric: same branch continues → inherit parent's length clock
+    setpointattrib(0, "arc_total_since_lateral", child, f@arc_total_since_lateral);
+
 
     int prim = addprim(0, "polyline");
     addvertex(0, prim, @ptnum);
@@ -79,6 +82,9 @@ if (i@is_tip == 0) {
         setpointattrib(0, "branch_radius", child, chf("base_radius") * chf("taper_decay"));
         setpointattrib(0, "is_lateral_start", child, 1);
         setpointattrib(0, "murray_acc", child, 0);
+
+        // allometric: new branch, length clock starts at 0
+        setpointattrib(0, "arc_total_since_lateral", child, 0.0);
 
 
         int prim = addprim(0, "polyline");

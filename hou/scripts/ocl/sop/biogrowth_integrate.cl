@@ -40,6 +40,7 @@
 #bind point  &att_iz            int
 #bind point  &att_count         int
 #bind point  &force_acc               float3
+#bind point  &arc_total_since_lateral float
 
 #bind vdb    collision_sdf      float  input=1 read optional
 #bind vdb    avoid_weight       float  input=1 read optional
@@ -99,9 +100,10 @@
     v = (v + a * dt) * damp;
     v = limit(v, @max_speed);
 
-    float3 dP = v * dt;
-    float3 P_new = @P + dP;
-    float  arc   = @arc_since_spawn + length(dP);
+    float3 dP     = v * dt;
+    float  dP_len = length(dP);
+    float3 P_new  = @P + dP;
+    float  arc    = @arc_since_spawn + dP_len;
 
     // ----- 4. inline collision (hard post-step resolve) -----
     if (@collision_sdf.bound) {
@@ -134,6 +136,7 @@
     @P.set(P_new);
     @velocity.set(v);
     @arc_since_spawn.set(arc);
+    @arc_total_since_lateral.set(@arc_total_since_lateral + dP_len);
 
     @att_ix.set(0); @att_iy.set(0); @att_iz.set(0); @att_count.set(0);
     @force_acc.set(0.0f);
