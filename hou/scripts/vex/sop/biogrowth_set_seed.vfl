@@ -21,7 +21,7 @@ i@active = 1;
 // vigor
 i@split_depth = 0;
 f@lateral_pressure = 0;
-v@last_acc_force = {0, 0, 0};
+v@last_att_force = {0, 0, 0};
 
 // self_collide
 i@parent_id     = -1;

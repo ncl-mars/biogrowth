@@ -88,7 +88,7 @@ Indexing: 0-based throughout this doc (matches Houdini's native convention — `
        [OpenCL: cull]
               |
        [OpenCL: vigor_accumulate]
-              |           (interior att_* → lateral_pressure + last_acc_force; resets att_*)
+              |           (interior att_* → lateral_pressure + last_att_force; resets att_*)
        [Attribute Wrangle: topology]
               |           (spawns children with stable_id=-1, parent_stable_id=parent.stable_id)
        [OpenCL: murray_propagate]   child r^p → parent's murray_acc (atomic fixed-point)
@@ -217,10 +217,10 @@ Outer filter: `is_tree_node == 1`. Two independent paths:
 - Early return — one spawn per point per frame.
 
 **Interior branching (vigor-gated lateral spawn)** — fires on `is_tip == 0 AND lateral_pressure >= threshold(split_depth)`, where `threshold(d) = vigor_base_threshold × (1 + d × vigor_penalty)`:
-- Orient along last accumulated pull: `dir = normalize(last_acc_force)`, `init_v = dir × 1e-3` (tiny directional nudge; integrator takes over).
+- Orient along last accumulated pull: `dir = normalize(last_att_force)`, `init_v = dir × 1e-3` (tiny directional nudge; integrator takes over).
 - Add child at `v@P` (same position as parent). Polyline parent→child.
-- Child: `velocity = init_v`, `split_depth = parent.split_depth + 1` (lateral increments depth — bifurcations only), `lateral_pressure = 0`, `last_acc_force = {0,0,0}`, rest matches tip-extension child.
-- Parent: `lateral_pressure = 0`, `last_acc_force = {0,0,0}`. (Parent `att_*` is reset every frame by `vigor_accumulate`, not here.) Parent stays `is_tip=0`, `velocity={0,0,0}`.
+- Child: `velocity = init_v`, `split_depth = parent.split_depth + 1` (lateral increments depth — bifurcations only), `lateral_pressure = 0`, `last_att_force = {0,0,0}`, rest matches tip-extension child.
+- Parent: `lateral_pressure = 0`, `last_att_force = {0,0,0}`. (Parent `att_*` is reset every frame by `vigor_accumulate`, not here.) Parent stays `is_tip=0`, `velocity={0,0,0}`.
 
 **Swap vs classical SCA.** The former "immediate branch on `att_count > 0`" path was removed in vigor Stage 3. The threshold formula approximates apical dominance: at `vigor_penalty=0` all depths share one threshold (set it low to approximate classical behaviour with ~1-frame delay); at `vigor_penalty > 0` deep lineages take proportionally longer to sprout, producing a frontier-dominated tree without explicit hormone simulation.
 
@@ -240,7 +240,7 @@ Ordering with self_collide: `self_collide` on frame N uses `branch_radius` as wr
 Runs over every point. Filter: `is_tree_node && !is_tip && att_count > 0`. For each qualifying interior node:
 - Decode raw (unaveraged) attract sum: `signal = bg_decode_dir(att_*)`.
 - `lateral_pressure += length(signal) * dt`.
-- `last_acc_force = signal` (stored for topology's lateral-spawn orientation).
+- `last_att_force = signal` (stored for topology's lateral-spawn orientation).
 - Reset `att_*` / `att_count` to 0.
 
 Why a separate kernel: integrate's `is_tip<0.5` early-return is load-bearing (interior `P` must never move to preserve polyline coherence), so interior bookkeeping can't live there. This kernel owns the interior-accumulator lifecycle now — classical SCA used to reset interior `att_*` in topology's immediate-branch path, but with vigor, branching is threshold-gated (every N frames, not every frame), so `att_*` would compound without a per-frame reset.
@@ -271,7 +271,7 @@ Strips transient grid + lookup attribs before feedback: `cell_count`, `cell_star
 - Physics state (tips; zeroed on interior): `v@velocity`, `f@arc_since_spawn`.
 - Attract accumulator (reset on tips by integrate, on interior by vigor_accumulate): `i@att_ix/iy/iz`, `i@att_count`.
 - Shared contributors accumulator (reset every frame by integrate): `v@force_acc` (plain float3; writers all target their own point, no atomic needed).
-- Vigor state: `i@split_depth` (bifurcation count; seed=0, increments on lateral spawn only), `f@lateral_pressure` (interior pull accumulator, reset on lateral spawn), `v@last_acc_force` (direction of last accumulated pull, used to orient lateral child).
+- Vigor state: `i@split_depth` (bifurcation count; seed=0, increments on lateral spawn only), `f@lateral_pressure` (interior pull accumulator, reset on lateral spawn), `v@last_att_force` (direction of last accumulated pull, used to orient lateral child).
 - Self-collide state: `i@parent_id` (ptnum of parent; rebuilt each frame by resolve_parent_id from parent_stable_id; seed=-1), `f@branch_radius` (per-node radius; seed=`base_radius`, mainline inherits unchanged, lateral multiplies by `taper_decay` — then overwritten every frame on interior nodes by Murray's finalize).
 - Stable-id state: `i@stable_id` (monotonic never-reused id, seed=0, children spawn with -1 and get assigned next frame by `assign_sids`), `i@parent_stable_id` (set at spawn from parent's stable_id; -1 on seed).
 - Murray state: `i@murray_acc` (fixed-point accumulator for `Σ r_child^p × BG_MURRAY_SCALE`; reset each frame by finalize on interior nodes, always 0 on tips).

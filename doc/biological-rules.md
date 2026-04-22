@@ -10,13 +10,13 @@ Session brainstorm: 2026-04-20, post-Murray-landed.
 
 Real trees often rotate successive laterals around the parent's growth axis by ~137.5° (the golden angle) — produces the spiral arrangements visible on pine cones, sunflower seeds, and branching architecture.
 
-**Implementation sketch.** Per-node counter (`i@lateral_spawn_count`) incrementing on each lateral spawn in `topology`. Lateral child's initial direction rotates around parent's `velocity` axis by `n × 137.5°`, combined with the existing `last_acc_force` bias (e.g., blend by a user parm).
+**Implementation sketch.** Per-node counter (`i@lateral_spawn_count`) incrementing on each lateral spawn in `topology`. Lateral child's initial direction rotates around parent's `velocity` axis by `n × 137.5°`, combined with the existing `last_att_force` bias (e.g., blend by a user parm).
 
 **Cost.** Cheap — per-spawn O(1). No new kernel; fits inside topology's lateral-branching block.
 
 **Expected visual.** Instantly recognizable spiral arrangements; trees "feel more alive" without any other change.
 
-**Fit with existing.** Couples cleanly with the existing lateral-spawn machinery. Would interact with `last_acc_force` — design decision: does attract pull win, or does phyllotaxis enforce regardless? Probably a blend parm.
+**Fit with existing.** Couples cleanly with the existing lateral-spawn machinery. Would interact with `last_att_force` — design decision: does attract pull win, or does phyllotaxis enforce regardless? Probably a blend parm.
 
 ---
 
@@ -40,13 +40,13 @@ Branch max-length scales with diameter: typically `L ∝ r^(2/3)` (McMahon's sca
 
 Force balance at a bifurcation: `cos(θ_trunk)·r_trunk² = Σ cos(θ_child)·r_child²`. Drives biologically-grounded branching angles coupled to Murray radii.
 
-**Implementation sketch.** At lateral spawn time, compute the lateral's initial direction to satisfy the force-balance equation given parent's direction and the child's Murray-seed radius. Replaces the current `normalize(last_acc_force) × 1e-3` nudge with a geometrically-motivated direction.
+**Implementation sketch.** At lateral spawn time, compute the lateral's initial direction to satisfy the force-balance equation given parent's direction and the child's Murray-seed radius. Replaces the current `normalize(last_att_force) × 1e-3` nudge with a geometrically-motivated direction.
 
 **Cost.** Moderate — trig + vector math at spawn time. Still O(1) per spawn.
 
 **Expected visual.** More correct branching angles, particularly on thick trunks (laterals emerge at shallower angles because force balance demands it). Less arbitrary-looking junctions.
 
-**Fit with existing.** Replaces `last_acc_force` orientation, which is heuristic. Best combined with phyllotaxis (one drives the rotation axis; this drives the pitch angle).
+**Fit with existing.** Replaces `last_att_force` orientation, which is heuristic. Best combined with phyllotaxis (one drives the rotation axis; this drives the pitch angle).
 
 ---
 

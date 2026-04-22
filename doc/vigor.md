@@ -94,7 +94,7 @@ Low depth → low threshold → sprouts readily (high vigor). High depth → hig
 if (!is_tip && lateral_pressure >= branch_threshold(split_depth)):
     spawn lateral child:
         P                = parent.P
-        v                = normalize(last_acc_force) * |parent.v| * lateral_velocity_inherit
+        v                = normalize(last_att_force) * |parent.v| * lateral_velocity_inherit
         is_tip           = 1
         split_depth      = parent.split_depth + 1
         lateral_pressure = 0
@@ -122,13 +122,13 @@ A deep node only gets grid-eligible every N frames, so its `acc_*` is zero on no
 **Tree nodes — add:**
 - `i@split_depth` (int, seed init 0).
 - `f@lateral_pressure` (float, init 0). Interior-only semantically; stays 0 on tips.
-- `v@last_acc_force` (float3, init 0) — pass-through from integrate to topology so the lateral inherits a sensible initial direction. See Open Questions.
+- `v@last_att_force` (float3, init 0) — pass-through from integrate to topology so the lateral inherits a sensible initial direction. See Open Questions.
 
 **Tree nodes — no removals.**
 
 **Propagation on spawn:**
-- Mainline (tip arc-length spawn, existing rule): child inherits `split_depth` from parent unchanged, `lateral_pressure = 0`, `last_acc_force = 0`.
-- Lateral (new rule): new tip gets `split_depth = parent.split_depth + 1`, `lateral_pressure = 0`, `last_acc_force = 0`; parent keeps its own `split_depth`, resets `lateral_pressure = 0`.
+- Mainline (tip arc-length spawn, existing rule): child inherits `split_depth` from parent unchanged, `lateral_pressure = 0`, `last_att_force = 0`.
+- Lateral (new rule): new tip gets `split_depth = parent.split_depth + 1`, `lateral_pressure = 0`, `last_att_force = 0`; parent keeps its own `split_depth`, resets `lateral_pressure = 0`.
 
 ## Per-kernel changes
 
@@ -145,7 +145,7 @@ A deep node only gets grid-eligible every N frames, so its `acc_*` is zero on no
 ### `vigor_accumulate` (new kernel, between integrate and topology)
 - File: `hou/scripts/ocl/sop/biogrowth_vigor_accumulate.cl`.
 - Runs over all points; filters on `is_tree_node && !is_tip && att_count>0`.
-- Reads raw attract sum from `att_*` (no averaging, no reset), writes `lateral_pressure += |signal|*dt` and `last_acc_force = signal`.
+- Reads raw attract sum from `att_*` (no averaging, no reset), writes `lateral_pressure += |signal|*dt` and `last_att_force = signal`.
 - Pipeline: `… integrate → vigor_accumulate → topology → …`.
 
 ### `topology`
@@ -163,7 +163,7 @@ A deep node only gets grid-eligible every N frames, so its `acc_*` is zero on no
           setpointattrib(0, "lateral_pressure", child, 0.0);
           setpointattrib(0, "arc_since_spawn",  child, 0.0);
 
-          vector dir = normalize(v@last_acc_force);
+          vector dir = normalize(v@last_att_force);
           float  spd = length(v@velocity) * chf("lateral_velocity_inherit");
           setpointattrib(0, "v",                child, dir * spd);
           setpointattrib(0, "birth_time",       child, @Time);
@@ -178,7 +178,7 @@ A deep node only gets grid-eligible every N frames, so its `acc_*` is zero on no
 - Add `bg_grid_eligible` inline function. `VIGOR_DEPTH_CAP` and `VIGOR_PHASE_STRIDE` as `#define`s (tunable rebuild-time); promote to parms only if we find we need runtime tuning.
 
 ### `set_seed` (outside solver)
-- Add `i@split_depth = 0; f@lateral_pressure = 0; v@last_acc_force = {0,0,0};`
+- Add `i@split_depth = 0; f@lateral_pressure = 0; v@last_att_force = {0,0,0};`
 
 ### `set_attractor` (outside solver)
 - Unchanged (attractors don't need vigor attribs, but the compile block may complain — add zero-inits defensively if so).
@@ -186,7 +186,7 @@ A deep node only gets grid-eligible every N frames, so its `acc_*` is zero on no
 ## Staging
 
 ### Stage 0 — schema + depth tracking, no behaviour change
-- Add `split_depth` (int, seed=0), `lateral_pressure` (float, 0), `last_acc_force` (v@, 0) to `set_seed` and defensively to `set_attractor`.
+- Add `split_depth` (int, seed=0), `lateral_pressure` (float, 0), `last_att_force` (v@, 0) to `set_seed` and defensively to `set_attractor`.
 - Update mainline topology spawn: child inherits `split_depth` from parent.
 - Verify: sim output identical to pre-plan baseline (new attribs exist but are inert).
 - **Commit as** `refactor: vigor schema (split_depth, lateral_pressure; no-op)`.
@@ -199,7 +199,7 @@ A deep node only gets grid-eligible every N frames, so its `acc_*` is zero on no
 - **Commit as** `feat(vigor): depth-cycled grid participation filter`.
 
 ### Stage 2 — vigor accumulation
-- Add `vigor_accumulate` OCL kernel between `integrate` and `topology`. Reads interior `att_*`, writes `lateral_pressure` and `last_acc_force`. Does not reset `att_*`.
+- Add `vigor_accumulate` OCL kernel between `integrate` and `topology`. Reads interior `att_*`, writes `lateral_pressure` and `last_att_force`. Does not reset `att_*`.
 - No integrate change. No topology change. Classical SCA interior-branching still fires as before.
 - Verify: plotting `lateral_pressure` as point color should show hot interior segments near live attractors, cold ones far from attractors. Deep nodes heat up slower thanks to the Stage 1 grid duty-cycle.
 - **Commit as** `feat(vigor): lateral pressure accumulation on interior nodes`.
@@ -218,7 +218,7 @@ A deep node only gets grid-eligible every N frames, so its `acc_*` is zero on no
 
 ## Open questions
 
-- **`last_acc_force` vs alternatives.** Integrate resets `acc_*` at end of kernel; topology runs after integrate. To orient a lateral, topology needs the direction pull came from. Options: (a) persist `v@last_acc_force` written by integrate, consumed by topology — current plan; (b) defer reset of `acc_*` until after topology runs; (c) move lateral-spawn decision into integrate (but integrate is not supposed to do topology). (a) is cleanest, costs 3 floats per tree node.
+- **`last_att_force` vs alternatives.** Integrate resets `acc_*` at end of kernel; topology runs after integrate. To orient a lateral, topology needs the direction pull came from. Options: (a) persist `v@last_att_force` written by integrate, consumed by topology — current plan; (b) defer reset of `acc_*` until after topology runs; (c) move lateral-spawn decision into integrate (but integrate is not supposed to do topology). (a) is cleanest, costs 3 floats per tree node.
 
 - **Mainline spawn and split_depth.** Current plan: mainline (tip arc-length spawn) does *not* increment `split_depth` — same lineage continuing. But the chain grows indefinitely. Do we want a slow "travel ages you" drift (bump depth every K mainline spawns)? Probably no — keeps semantics clean — but worth a test scene with long straight runs.
 
