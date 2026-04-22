@@ -4,12 +4,12 @@ Resumes the pre-physics VDB plan (commit 46fe457, which stored notes inside the 
 
 ## Context
 
-The physics refactor (`feat: physics integrator...`) was built specifically to host this plan. Each VDB constraint becomes an OCL force-contributor node in the chain between `attract` and `integrate`. Ordering is commutative — they all write `normalized_dir × strength` into the shared `v@acc` accumulator via `@acc.set(@acc + force)` (single-writer-per-destination, no atomic needed). `integrate` sums `@acc` with `att_*` and tropism on the next pass.
+The physics refactor (`feat: physics integrator...`) was built specifically to host this plan. Each VDB constraint becomes an OCL force-contributor node in the chain between `attract` and `integrate`. Ordering is commutative — they all write `normalized_dir × strength` into the shared `v@force_acc` accumulator via `@force_acc.set(@force_acc + force)` (single-writer-per-destination, no atomic needed). `integrate` sums `@force_acc` with `att_*` and tropism on the next pass.
 
 **Force contract** (from biogrowth-plan.md, repeated here):
 1. Inner loop skips non-tips (`is_tip < 0.5 continue`).
 2. Emit pre-normalized direction scaled by this contributor's own `<name>_strength` parm.
-3. Write via `@acc.set(@acc + dir)`. No count, no averaging. Plain float3 — each writer targets its own point, no atomic.
+3. Write via `@force_acc.set(@force_acc + dir)`. No count, no averaging. Plain float3 — each writer targets its own point, no atomic.
 
 Violating (1) wastes writes; violating (2) produces magnitude blow-up near strong gradients.
 
@@ -17,7 +17,7 @@ Violating (1) wastes writes; violating (2) produces magnitude blow-up near stron
 
 ### 1. Avoid + Collision — *soft anticipation + hard resolver on one SDF*
 
-**Fused into `integrate` (2026-04-19).** Originally built as two separate OCL nodes (`avoid` pre-integrate writing to `v@acc`, `collision` post-integrate editing P/v), they were merged into the integrator as stages 2 and 4 of its kernel. Reason: they share `collision_sdf`, form a single "wall handling" subsystem, and separating them cost 3× dispatches + 3× full-point filter + an int-atomic encode/decode roundtrip for avoid's force. The sections below describe the behaviour — see [network.md](./network.md#integrate-opencl-kernel--fused-tip-physics) for the fused kernel layout.
+**Fused into `integrate` (2026-04-19).** Originally built as two separate OCL nodes (`avoid` pre-integrate writing to `v@force_acc`, `collision` post-integrate editing P/v), they were merged into the integrator as stages 2 and 4 of its kernel. Reason: they share `collision_sdf`, form a single "wall handling" subsystem, and separating them cost 3× dispatches + 3× full-point filter + an int-atomic encode/decode roundtrip for avoid's force. The sections below describe the behaviour — see [network.md](./network.md#integrate-opencl-kernel--fused-tip-physics) for the fused kernel layout.
 
 Surface behaviour has two phases reading the same `collision_sdf`:
 

@@ -8,11 +8,30 @@ i@att_iy    = 0;
 i@att_iz    = 0;
 i@att_count = 0;
 
-// Shared accumulator for VDB / other contributors (plain float3, single-writer per dest)
-v@acc = {0, 0, 0};
+// Shared accumulator for VDB / other contributors
+v@force_acc = {0, 0, 0};
+
 
 // Physics state
 v@velocity        = {0, 0, 0};
 f@arc_since_spawn = 0;
 
 i@active = 1;
+
+// vigor
+i@split_depth = 0;
+f@lateral_pressure = 0;
+v@last_acc_force = {0, 0, 0};
+
+// self_collide
+i@parent_id     = -1;
+f@branch_radius = chf("base_radius");
+
+// sweep meshing
+i@is_lateral_start = 0;
+
+// murray
+i@murray_acc = 0;
+
+i@stable_id        = 0;
+i@parent_stable_id = -1;

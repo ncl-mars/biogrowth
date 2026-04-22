@@ -4,7 +4,7 @@
 // photo — spatial tropism via direct vector-field sample.
 //
 // For each tip, samples a float3 VDB at P and steers along it:
-//   acc_* += sample(light_dir, P) * photo_strength
+//   force_acc_* += sample(light_dir, P) * photo_strength
 //
 // Uses: phototropism (global or per-region light direction), custom biased
 // tropism fields, wind-aligned growth, any "this way is preferred here"
@@ -33,10 +33,9 @@
 #bind point  &P                 float3
 #bind point   is_tree_node      int    read
 #bind point   is_tip            int    read
-#bind point  &acc               float3
+#bind point  &force_acc               float3
 
 #bind vdb    light_dir          float3 input=1 read optional
-
 #bind parm photo_strength       float  val=1.0
 
 @KERNEL
@@ -48,5 +47,5 @@
     float3 v = @light_dir.worldSample(@P);
     float3 f = v * @photo_strength;
 
-    @acc.set(@acc + f);
+    @force_acc.set(@force_acc + f);
 }

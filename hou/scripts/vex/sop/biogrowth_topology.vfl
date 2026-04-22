@@ -10,49 +10,85 @@ if (i@is_tip == 1 && f@arc_since_spawn >= chf("step_size")) {
     setpointattrib(0, "birth_time",      child, f@Time);
     setpointattrib(0, "velocity",        child, v@velocity * chf("child_velocity_inherit"));
     setpointattrib(0, "arc_since_spawn", child, 0.0);
+    
     setpointattrib(0, "att_ix",    child, 0);
     setpointattrib(0, "att_iy",    child, 0);
     setpointattrib(0, "att_iz",    child, 0);
     setpointattrib(0, "att_count", child, 0);
-    setpointattrib(0, "acc",       child, {0, 0, 0});
+
+    setpointattrib(0, "force_acc", child, {0, 0, 0});
+
+    setpointattrib(0, "split_depth",      child, i@split_depth);       // inherit parent's depth
+    setpointattrib(0, "lateral_pressure", child, 0.0);
+    setpointattrib(0, "last_acc_force",   child, {0, 0, 0});
+
+    setpointattrib(0, "parent_id",     child, @ptnum);
+    setpointattrib(0, "stable_id",        child, -1);  // placeholder
+    setpointattrib(0, "parent_stable_id", child, i@stable_id);
+
+    setpointattrib(0, "branch_radius", child, f@branch_radius);  // mainline: inherit unchanged
+    setpointattrib(0, "is_lateral_start", child, 0);
+    setpointattrib(0, "murray_acc", child, 0);
+
 
     int prim = addprim(0, "polyline");
     addvertex(0, prim, @ptnum);
     addvertex(0, prim, child);
 
-    @is_tip           = 0;
+    i@is_tip           = 0;
     v@velocity        = {0, 0, 0};
     f@arc_since_spawn -= chf("step_size");
     return;
 }
 
-// ----- Interior branching: new tip from an interior node that was picked --
-if (i@is_tip == 0 && i@att_count > 0) {
-    vector dir = set((float)i@att_ix, (float)i@att_iy, (float)i@att_iz);
-    dir = normalize(dir);
+// ----- Interior branching: vigor-gated lateral spawn ---------------------
+if (i@is_tip == 0) {
+    float threshold = chf("vigor_base_threshold")
+                      * (1.0 + float(i@split_depth) * chf("vigor_penalty"));
+    if (f@lateral_pressure >= threshold) {
+        // Orient the new tip along the last accumulated pull direction.
+        vector dir    = normalize(v@last_acc_force);
+        vector init_v = dir * 1e-3;   // tiny nudge; integrator takes over
 
-    // Tiny nudge so attract picks child (not parent) next frame.
-    vector init_v = dir * 1e-3;
+        int child = addpoint(0, v@P);
+        setpointattrib(0, "is_tree_node",    child, 1);
+        setpointattrib(0, "is_attractor",    child, 0);
+        setpointattrib(0, "is_tip",          child, 1);
+        setpointattrib(0, "active",          child, 1);
+        setpointattrib(0, "birth_time",      child, f@Time);
+        setpointattrib(0, "velocity",        child, init_v);
+        setpointattrib(0, "arc_since_spawn", child, 0.0);
 
-    int child = addpoint(0, v@P);
-    setpointattrib(0, "is_tree_node",    child, 1);
-    setpointattrib(0, "is_attractor",    child, 0);
-    setpointattrib(0, "is_tip",          child, 1);
-    setpointattrib(0, "active",          child, 1);
-    setpointattrib(0, "birth_time",      child, f@Time);
-    setpointattrib(0, "velocity",        child, init_v);
-    setpointattrib(0, "arc_since_spawn", child, 0.0);
-    setpointattrib(0, "att_ix",    child, 0);
-    setpointattrib(0, "att_iy",    child, 0);
-    setpointattrib(0, "att_iz",    child, 0);
-    setpointattrib(0, "att_count", child, 0);
-    setpointattrib(0, "acc",       child, {0, 0, 0});
+        setpointattrib(0, "att_ix",    child, 0);
+        setpointattrib(0, "att_iy",    child, 0);
+        setpointattrib(0, "att_iz",    child, 0);
+        setpointattrib(0, "att_count", child, 0);
 
-    int prim = addprim(0, "polyline");
-    addvertex(0, prim, @ptnum);
-    addvertex(0, prim, child);
+        setpointattrib(0, "force_acc", child, {0, 0, 0});
 
-    // Reset parent's accumulators so it doesn't re-spawn every frame.
-    i@att_ix = 0; i@att_iy = 0; i@att_iz = 0; i@att_count = 0;
-    v@acc = {0, 0, 0};
+        setpointattrib(0, "split_depth",      child, i@split_depth + 1);  // lateral increments
+        setpointattrib(0, "lateral_pressure", child, 0.0);
+        setpointattrib(0, "last_acc_force",   child, {0, 0, 0});
+
+        setpointattrib(0, "parent_id",     child, @ptnum);
+        setpointattrib(0, "stable_id",        child, -1);  // placeholder
+        setpointattrib(0, "parent_stable_id", child, i@stable_id);
+
+        
+        // setpointattrib(0, "branch_radius", child, f@branch_radius * chf("taper_decay"));  // lateral: taper
+        setpointattrib(0, "branch_radius", child, chf("base_radius") * chf("taper_decay"));
+        setpointattrib(0, "is_lateral_start", child, 1);
+        setpointattrib(0, "murray_acc", child, 0);
+
+
+        int prim = addprim(0, "polyline");
+        addvertex(0, prim, @ptnum);
+        addvertex(0, prim, child);
+
+        // Reset parent's pressure so it doesn't re-spawn every frame.
+        // (att_* is reset every frame by vigor_accumulate — not here.)
+        f@lateral_pressure = 0;
+        v@last_acc_force   = {0, 0, 0};
+    }
 }
+

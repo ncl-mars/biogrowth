@@ -172,7 +172,7 @@ Five stages per tip, all register-local on `v` / `P_new` / `a`:
 
 **1. External force contributors.**
 - `att_force = bg_decode_dir(att_*) / att_count` (averaged) when `att_count > 0`.
-- `shared_force = @acc` (plain float3 sum from `self_collide` / `surface` / `density` / `photo`).
+- `shared_force = @force_acc` (plain float3 sum from `self_collide` / `surface` / `density` / `photo`).
 - `tropism_force = bg_safe_normalize(tropism) × tropism_strength`.
 - `a = att_force + shared_force + tropism_force`.
 
@@ -270,7 +270,7 @@ Strips transient grid + lookup attribs before feedback: `cell_count`, `cell_star
 - Identity: `P`, `is_tree_node=1`, `is_attractor=0`, `active=1`, `is_tip` (1=tip, 0=interior), `birth_time`.
 - Physics state (tips; zeroed on interior): `v@velocity`, `f@arc_since_spawn`.
 - Attract accumulator (reset on tips by integrate, on interior by vigor_accumulate): `i@att_ix/iy/iz`, `i@att_count`.
-- Shared contributors accumulator (reset every frame by integrate): `v@acc` (plain float3; writers all target their own point, no atomic needed).
+- Shared contributors accumulator (reset every frame by integrate): `v@force_acc` (plain float3; writers all target their own point, no atomic needed).
 - Vigor state: `i@split_depth` (bifurcation count; seed=0, increments on lateral spawn only), `f@lateral_pressure` (interior pull accumulator, reset on lateral spawn), `v@last_acc_force` (direction of last accumulated pull, used to orient lateral child).
 - Self-collide state: `i@parent_id` (ptnum of parent; rebuilt each frame by resolve_parent_id from parent_stable_id; seed=-1), `f@branch_radius` (per-node radius; seed=`base_radius`, mainline inherits unchanged, lateral multiplies by `taper_decay` — then overwritten every frame on interior nodes by Murray's finalize).
 - Stable-id state: `i@stable_id` (monotonic never-reused id, seed=0, children spawn with -1 and get assigned next frame by `assign_sids`), `i@parent_stable_id` (set at spawn from parent's stable_id; -1 on seed).
@@ -293,9 +293,11 @@ Every contributor (attract + shared) must:
 3. Skip non-tips in its inner loop.
 4. Write to the appropriate accumulator:
    - `attract` → `att_*` + `att_count` (averaged in integrate).
-   - All others → shared `v@acc` (raw vector sum; each contributor's strength is its own knob; single-writer-per-point so plain `@acc.set(@acc + force)`).
+   - All others → shared `v@force_acc` (raw vector sum; each contributor's strength is its own knob; single-writer-per-point so plain `@force_acc.set(@force_acc + force)`).
 
-Fixed-point accumulation (`BG_DIR_SCALE = 1e4` + `bg_atomic_add_dir` / `bg_decode_dir` in `biogrowth.cl`) applies only to `att_*`, where attractors genuinely race on picking the same tip. int32 max ≈ 214k unit-vectors per axis, safe for hotspot tips. Reintroduce the same pattern locally on any future cross-point contributor (e.g. pairwise self_collide, dominance suppression).
+Fixed-point accumulation (`BG_DIR_SCALE = 1e4` + `bg_atomic_add_dir` / `bg_decode_dir` in `biogrowth.cl`) applies only to `att_*`, where attractors genuinely race on picking the same tip. int32 max ≈ 214k unit-vectors per axis, safe for hotspot tips. Reintroduce the same pattern locally on any future cross-point contributor (e.g. pairwise self_collide, dominance suppression) — see [acc-int-atomic-revival.md](acc-int-atomic-revival.md).
+
+**Naming convention.** `_acc` suffix on an attribute = **accumulator** (persistent per-point, written by one or more contributors, consumed/reset per frame). Examples: `v@force_acc`, `i@murray_acc`, future `i@dominance_acc`, future `f@damage_acc`. Acceleration is never a persistent attribute — it lives as a local variable (`float3 a`) inside `integrate`. Exception: `att_*` predates the convention and is left as-is — the `att_` prefix is its own namespace.
 
 See the plan's "Force contract enforcement" guardrail for failure modes.
 

@@ -7,7 +7,7 @@
 //   delta  = sdf(P) - target_iso
 //   dir    = normalize(-grad) * sign(delta)      // toward the surface
 //   weight = 1 - smoothstep(0, surface_range, |delta|)
-//   acc_* += dir * surface_strength * weight
+//   force_acc_* += dir * surface_strength * weight
 //
 // Sign logic: grad points in the +sdf direction (outward from surface).
 //   outside (delta > 0): dir = -grad → inward toward surface ✓
@@ -31,7 +31,7 @@
 #bind point  &P              float3
 #bind point   is_tree_node   int    read
 #bind point   is_tip         int    read
-#bind point  &acc            float3
+#bind point  &force_acc     float3
 
 #bind vdb    surface_sdf     float  input=1 read optional
 
@@ -43,7 +43,7 @@
 {
     if (@is_tree_node < 0.5) return;
     if (@is_tip       < 0.5) return;
-    if (!@surface_sdf.bound) return;        // contributor inert when VDB unwired
+    if (!@surface_sdf.bound) return;          // no VDB wired → contributor inert
 
     float sdf   = @surface_sdf.worldSample(@P);
     float delta = sdf - @target_iso;
@@ -56,5 +56,5 @@
     float  weight = 1.0f - smoothstep(0.0f, @surface_range, absD);
     float3 f      = dir * (@surface_strength * weight);
 
-    @acc.set(@acc + f);
+    @force_acc.set(@force_acc + f);
 }

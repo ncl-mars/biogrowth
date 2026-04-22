@@ -1,9 +1,25 @@
 //-- set attribs
 i@active = 1;
-i@closest_node = -1;
 
 //-- set group
 i@group_attractors = 1;
 
 i@is_tree_node = 0;
 i@is_attractor = 1;
+
+v@force_acc = {0, 0, 0};
+
+
+//-- Defensively zero-init the same three 
+// so compile-block-style merges don't complain about missing attribs 
+i@split_depth = 0;
+f@lateral_pressure = 0;
+v@last_acc_force = {0, 0, 0};
+
+i@parent_id     = -1;
+f@branch_radius = 0;
+
+i@is_lateral_start = 0;
+
+// murray, 
+i@murray_acc = 0;

@@ -12,7 +12,7 @@
 //   dir_unit = normalize(+grad_density)
 //   dir_raw  = grad_density / density_reference_mag
 //   dir      = mix(dir_unit, dir_raw, density_gradient_weight)
-//   acc_*   += dir * density_strength * weight
+//   force_acc_*   += dir * density_strength * weight
 //
 // gradient_weight = 0 (default)
 //   → pure unit direction; magnitude is strength × weight everywhere.
@@ -51,7 +51,7 @@
 #bind point  &P                      float3
 #bind point   is_tree_node           int    read
 #bind point   is_tip                 int    read
-#bind point  &acc                    float3
+#bind point  &force_acc                    float3
 
 #bind vdb    density                 float  input=1 read optional
 
@@ -79,5 +79,5 @@
 
     float3 f = dir * (@density_strength * weight);
 
-    @acc.set(@acc + f);
+    @force_acc.set(@force_acc + f);
 }

@@ -17,7 +17,7 @@
 #bind point   is_tip               int    read
 #bind point   parent_id            int    read
 #bind point   branch_radius        float  read
-#bind point  &acc                  float3
+#bind point  &force_acc                  float3
 
 #bind detail cell_count            int[]  read
 #bind detail cell_start            int[]  read
@@ -98,5 +98,5 @@
 
     force *= @self_collide_strength;
 
-    @acc.set(@acc + force);
+    @force_acc.set(@force_acc + force);
 }

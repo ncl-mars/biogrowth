@@ -3,7 +3,6 @@
 #bind point  &P            float3
 #bind point   is_attractor int    read
 #bind point   active       int    read
-#bind point  &closest_node int
 #bind point  &att_ix       int
 #bind point  &att_iy       int
 #bind point  &att_iz       int
@@ -21,6 +20,7 @@
 
 @KERNEL
 {
+    // RUN ON ATTRACTORS
     if (@is_attractor < 0.5) return;
     if (@active       < 0.5) return;
 
@@ -64,7 +64,6 @@
 
     if (best < 0) return;
 
-    @closest_node.set(best);
     float3 npos_best = vload3(best, all_P);
     float3 dir       = bg_safe_normalize(apos - npos_best) * @attract_strength;
     bg_atomic_add_dir(adx, ady, adz, best, dir);

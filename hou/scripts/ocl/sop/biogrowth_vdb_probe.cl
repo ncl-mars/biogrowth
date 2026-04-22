@@ -16,7 +16,7 @@
 #bind point  &P          float3
 #bind point   is_tree_node int    read
 #bind point   is_tip     int    read
-#bind point  &acc        float3
+#bind point  &force_acc float3
 
 #bind vdb    probe_sdf   float  input=1 read
 
@@ -38,5 +38,5 @@
     float3 dir = (float3)(0.0f, 0.0f, 0.0f);
     dir *= @probe_strength * s * length(grad);  // uses samples, optimizer-proof
 
-    @acc.set(@acc + dir);
+    @force_acc.set(@force_acc + dir);
 }

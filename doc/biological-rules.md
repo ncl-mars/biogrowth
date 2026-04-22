@@ -93,7 +93,32 @@ The current vigor system approximates apical dominance with a depth penalty (dep
 
 **Fit with existing.** Layers cleanly on top of vigor — vigor throttles by depth (approximation), dominance throttles by tip-distance (real signal). Both multiply into the threshold. Would likely reduce the need for `vigor_penalty > 0`.
 
-**Connection to `acc_*`.** This rule writes from one point (tip) into another (its parent) — cross-point contributor. Would be the first real use case justifying the atomic-int pattern beyond `att_*`. Could either (a) have its own `f@dominance_acc` int-fixed-point accumulator following the `BG_MURRAY_SCALE` pattern, or (b) revive `acc_*` as int atomics for this kernel specifically. See `todo.md` "Next: simplify `acc_*` → `v@acc`" — this rule is the specific scenario noted as "dominance suppression" in that discussion.
+**Connection to `acc_*`.** This rule writes from one point (tip) into another (its parent) — cross-point contributor. First real use case justifying the atomic-int pattern beyond `att_*`. Use its own `f@dominance_acc` int-fixed-point accumulator following the `BG_MURRAY_SCALE` / `att_*` template — revival recipe in [acc-int-atomic-revival.md](acc-int-atomic-revival.md).
+
+---
+
+## 7. Damage accumulator (orthogonal event bus)
+
+`f@damage` per node, bumped by events: collision impulse exceeding threshold, user-painted group, scripted break ("leader snaps at frame 80"), or integrated from future contact-stress. Not a growth rule on its own — it's an input bus that several existing rules can consume.
+
+**Implementation sketch.** Per-node float `f@damage ∈ [0, 1]`, clamped. Event sources (each its own small kernel or wrangle):
+- Scripted/painted: a wrangle with a group picks nodes and writes `@damage = 1.0`.
+- Collision impulse: if the collision stage in `integrate` resolves a penetration > threshold, `@damage += k × penetration` on the affected tip.
+- Slow healing (optional): `@damage *= (1 - heal_rate × dt)` each frame — minor damage fades, catastrophic damage persists.
+
+Consumers (each is a one-line tweak in an existing rule):
+- **Dominance emission** (rule 6): tip emits `dominance_strength × (1 - damage)` — damaged tips suppress less, dormant buds below wake up → reiteration.
+- **Murray radius** (landed): scale `r_child` contribution by `(1 - damage)` before the `r^p` sum → dead/dying subtrees stop inflating their ancestors.
+- **Cull** (landed): add `damage > damage_kill_threshold → active = 0`.
+- **Branch autonomy** (rule 5): `light_credit -= damage × dt` — damaged branches die faster under marginal light.
+
+**Cost.** Event writes are sparse (per-frame for collision-driven, once-for-authored). Consumer reads are one `@damage` fetch per already-running kernel. Negligible.
+
+**Expected visual.** Authored breakage: snap a trunk at frame N, watch laterals below reiterate over 20–40 frames as dominance drains and Murray reapportions radius. Emergent breakage: a branch that drives repeatedly into a collision SDF accumulates damage and eventually sheds — no hand-authoring.
+
+**Fit with existing.** Orthogonal. Doesn't depend on any single rule; slots value into whichever consumers are present. Ship alone (with just the scripted-paint source + cull consumer) for a minimum viable "break this branch" feature; compose with dominance for reiteration; compose with Murray + autonomy for full dieback dynamics.
+
+**Ordering.** Best shipped **after** dominance (so reiteration has a consumer to wire into) and **after** any one event source you actually want (scripted paint is cheapest). Adds nothing visible without at least one consumer rule live.
 
 ---
 
@@ -110,12 +135,13 @@ The current vigor system approximates apical dominance with a depth penalty (dep
 4. Leonardo's angle rule — geometric polish at junctions.
 5. Reaction wood — asymmetric thickening.
 6. Branch autonomy — long-horizon mortality, ties into photo.
+7. Damage accumulator — orthogonal event bus; ship after dominance to unlock reiteration from authored or collision-induced breakage.
 
 Each can ship as an independent feature branch following the Murray template (stage 0 schema → stage 1 kernel → stage 2 defaults + docs).
 
 ## Out of scope (noted for completeness)
 
 - **Full LIGNUM-style carbon balance** — per-segment photosynthesis/respiration with explicit carbon flow. Way out of scope; would require replacing Murray with a full allocation model.
-- **Reiteration** — branch takes over apical role when leader damaged. Needs damage/pruning system first.
+- **Reiteration as a named rule** — now covered implicitly by dominance (rule 6) + damage (rule 7) composition; no standalone rule needed.
 - **Thigmotropism** — contact-stress feedback from collisions. Would require the collision bus to expose contact accumulation.
 - **Cosserat-rod mechanical era** — already in the long-term plan as post-growth deformation; not a growth-time rule.
