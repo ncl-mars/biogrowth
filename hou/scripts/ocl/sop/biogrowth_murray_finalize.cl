@@ -15,18 +15,12 @@
 #bind point   is_tree_node  int read
 #bind point   is_tip        int read
 
-#bind parm murray_enable    int   val=0
 #bind parm murray_exponent  float val=2.0
 
 @KERNEL
 {
     if (@is_tree_node < 0.5) return;
     if (@is_tip       > 0.5) return;   // tips keep their spawn-time radius
-
-    if (@murray_enable < 0.5) {
-        @murray_acc.set(0);
-        return;
-    }
 
     float acc = (float)@murray_acc / BG_MURRAY_SCALE;
     if (acc > 0.0f) {

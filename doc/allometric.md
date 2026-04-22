@@ -46,13 +46,11 @@ The existing `cull` kernel iterates attractors (stall + kill_radius proximity), 
 #bind point   arc_total_since_lateral float read
 #bind point  &active                  int
 
-#bind parm   allometric_enable   int   val=1
 #bind parm   allometric_k        float val=4.6
 #bind parm   allometric_exponent float val=0.6667
 
 @KERNEL
 {
-    if (@allometric_enable < 1)  return;
     if (@is_tree_node < 0.5)     return;
     if (@is_tip       < 0.5)     return;
 
@@ -93,7 +91,7 @@ f@arc_total_since_lateral = 0;
 
 ## Solver parms
 
-- `allometric_enable` (int toggle, default 1) — zero disables the cull path; useful for A/B comparisons with Murray-only trees.
+- `allometric_enable` (int toggle, default 1) — drives a **Switch SOP** bypassing the `allometric_cull` node when 0. No in-kernel guard; the Switch is the single authority. Useful for A/B comparisons with Murray-only trees.
 - `allometric_k` (float, default tune-on-scene). Has units of `length^(1 - exponent)` = `length^(1/3)` when exponent=2/3. Scene-dependent. Start around `k = step_size × 100 / base_radius^(2/3)` as a rough guess, then tune. At `step_size=0.01, base_radius=0.1`, that's `k ≈ 1 / 0.215 ≈ 4.6`. Expect to iterate.
 - `allometric_exponent` (float, default 0.6667). McMahon's canonical value for self-similar elastic-stability scaling. Lower values (closer to 0.5) make thin branches die off even faster; higher values (toward 1) approach linear scaling.
 

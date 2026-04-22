@@ -2,7 +2,7 @@
 
 **Status:** documents the **post-physics-refactor** target state (see [biogrowth-plan.md](./biogrowth-plan.md)). Live code still reflects the pre-refactor direct-step model until Stage 1 ships. Re-verify node names/prefixes against AppData\Temp after each checkpoint.
 
-Last updated: 2026-04-20 (post-Murray landed + stable-id parent_id refactor).
+Last updated: 2026-04-22 (post-allometric landed: new `allometric_cull` node, vigor fused into integrate, topology `active` guard, Switch-gated feature toggles).
 
 ### Two-era model
 - **Growth era (this network).** SCA solver grows the tree. Only **tips** integrate under physics; interior nodes freeze on losing tip status. Polyline coherence preserved by construction.
@@ -84,11 +84,11 @@ Indexing: 0-based throughout this doc (matches Houdini's native convention — `
               |  (27-cell self-repulsion; ancestor walk via parent_id)       |
               |                                                             |
        [OpenCL: integrate]  ←──────── input 1 ──────────────────────────────
-              |           (fused: acc_* sum + avoid + Euler + collision)
+              |           (fused: tip physics + interior vigor accumulation)
+       [OpenCL: allometric_cull]   tip: arc_total_since_lateral > k·r^p → active=0
+              |                    (Switch-gated by `allometric_enable`)
        [OpenCL: cull]
               |
-       [OpenCL: vigor_accumulate]
-              |           (interior att_* → lateral_pressure + last_att_force; resets att_*)
        [Attribute Wrangle: topology]
               |           (spawns children with stable_id=-1, parent_stable_id=parent.stable_id)
        [OpenCL: murray_propagate]   child r^p → parent's murray_acc (atomic fixed-point)
@@ -104,7 +104,9 @@ Indexing: 0-based throughout this doc (matches Houdini's native convention — `
              OUT
 ```
 
-Order note: `[resolve sid chain] → attract → [soft contributors] → integrate → cull → vigor_accumulate → topology → murray_{propagate,finalize}`. Avoid and collision are no longer separate nodes — they're inlined inside `integrate` (see below). Any external soft contributor still sits between `attract` and `integrate` and writes its force into `acc_*`; `integrate` decodes `acc_*` once at the top of its kernel.
+Order note: `[resolve sid chain] → attract → [soft contributors] → integrate → allometric_cull → cull → topology → murray_{propagate,finalize}`. Avoid and collision are inlined inside `integrate`. Vigor accumulation is also inside `integrate` (interior branch; see below). Any external soft contributor still sits between `attract` and `integrate` and writes its force into `force_acc`; `integrate` reads `force_acc` once at the top of its tip branch.
+
+**Feature enable pattern.** Optional subsystems (`vigor`, `self_collide`, `surface`, `density`, `photo`, `allometric_cull`, `murray`) are toggled by **Switch SOPs** bypassing their respective OCL nodes, driven by solver spare parms `<feature>_enable`. When a feature is off, the Switch routes geometry around the node — zero dispatch cost, and the graph self-documents which subsystems are active. In-kernel `_enable` guards are therefore absent from these nodes; the Switch is the single authority. Each bypassed contributor must leave the graph in a valid state (e.g. `force_acc` zero-init is fine because `integrate` consumes & resets it every frame; interior `lateral_pressure` stays 0 if vigor branch never writes to it — which is the desired "disabled" behavior).
 
 **Stable-id indirection for parent_id.** `blast_unactive` at end of each frame deletes inactive attractors, which shifts ptnums — any `parent_id` stored as a ptnum goes stale across frames. We fix this by storing `i@parent_stable_id` (a monotonically-assigned never-reused id) at spawn, and rebuilding `parent_id` from it each frame via a scatter/gather pair. The resolve chain (`assign_sids → resize_sid_lookup → resolve_sid_scatter → resolve_parent_id`) runs at solver entry so every downstream kernel that walks parents (`self_collide` ancestor walk, `murray_propagate`) sees fresh ptnums. Topology's intra-frame `parent_id = @ptnum` writes for newly-spawned children remain valid through that frame — blast is last.
 
@@ -165,8 +167,14 @@ Attract owns the `att_*` accumulator exclusively. Writes to interior nodes are h
 
 **Wall handling (`avoid` + `collision`) is fused into `integrate`.** Both read the same `collision_sdf` and form a single "wall" subsystem; separating them cost 3× kernel dispatches and 3× full-point filter with no architectural benefit. The fused kernel's stages 2 (avoid) and 4 (collision) do the work — see the integrate section. Only the `integrate` node needs Input 1 wired to the collision bus (solver Input 3).
 
-### integrate (OpenCL @KERNEL) — fused tip physics
-Runs over every point. Early return on `is_tree_node < 0.5` OR `is_tip < 0.5`. **Interior nodes never move.** Inputs: Input 0 = main geometry, Input 1 = collision bus (solver Input 3 via `import_collision` Object Merge).
+### integrate (OpenCL @KERNEL) — fused tip physics + interior vigor
+Runs over every tree node. Two branches inside a single kernel dispatch:
+- **Tip branch** (`is_tip > 0.5`): full physics pipeline. **Interior nodes never move.**
+- **Interior branch** (`is_tip < 0.5`): vigor accumulation only — decode `att_*` raw sum, add `length(signal) × dt` into `lateral_pressure`, store `signal` into `last_att_force`, reset `att_*`.
+
+Why fused: `att_*` reset has to happen per-frame on both tips and interiors (otherwise it compounds). Keeping the interior-accumulator work in integrate eliminates a separate `vigor_accumulate` dispatch and one extra full-point filter pass. Both branches reset their accumulators at the end, so the same node is clean for next frame regardless of role.
+
+Inputs: Input 0 = main geometry, Input 1 = collision bus (solver Input 3 via `import_collision` Object Merge).
 
 Five stages per tip, all register-local on `v` / `P_new` / `a`:
 
@@ -201,14 +209,19 @@ Sample `sdf_new = collision_sdf.worldSample(P_new)`. If `sdf_new < surface_band`
   - `3` rebound — `v = (v - 2·vn·n) × restitution`.
 - Velocity response is gated on `vn < 0` (only modify if tip was moving into the surface).
 
-**5. Writeback + reset.** Commit `P_new`, `v`, `arc` to point attributes. Zero `att_*`, `att_count`, `acc_*` for the next frame. Interior node accumulators are NOT touched here — the tip-only guard is load-bearing; `vigor_accumulate` owns the interior-accumulator lifecycle.
+**5. Writeback + reset.** Commit `P_new`, `v`, `arc`, `arc_total_since_lateral += dP_len` to point attributes. Zero `att_*`, `att_count`, `force_acc` for the next frame. Interior branch handles its own reset symmetrically.
 
 **Parms on the integrate node:** `damping`, `max_speed`, `tropism` (float3), `tropism_strength`, `avoid_strength`, `avoid_range`, `surface_band`, `friction`, `restitution`.
 
 **Why fused.** As separate `avoid` / `integrate` / `collision` nodes the chain paid 3× kernel dispatches, 3× full-point filter pass (`is_tree_node` + `is_tip`), and `avoid` wrote its force into `acc_*` via int fixed-point atomics only to be decoded one node later by `integrate`. Fused: one dispatch, one filter, `v` / `P` live in registers from stage 1 through stage 5, one SDF sample pre-step + one post-step (both unavoidable — P moves between them). External soft contributors keep the `acc_*` plugin pattern for general extensibility; only avoid+collision are hardwired because they're a single wall-handling subsystem that always moves together.
 
+### allometric_cull (OpenCL @KERNEL) — McMahon length limit
+Runs over every tree node. Filter: `is_tree_node && is_tip`. For each tip: `L_max = allometric_k × pow(branch_radius, allometric_exponent)`. If `arc_total_since_lateral > L_max`, set `active=0`. Tip's `branch_radius` is its *seed* value — constant across the branch's lifetime (Murray only mutates interior radii) — so the check reads "thickness at birth", which is biologically correct: a lateral born thin stays thin, and is allowed to grow only as long as that thinness permits.
+
+Placed between `integrate` and `topology` so a killed tip can't spawn a child this frame (topology's `active<1` guard also catches it; see below). `&P` is bound writable as the work-item driver; P is never mutated. Switch-gated by `allometric_enable` (no in-kernel guard). Parms: `allometric_k` (scene-scaled, typical 0.2–3 at `step_size=0.01, base_radius=0.1`), `allometric_exponent` (0.6667 McMahon canonical).
+
 ### topology (Attribute Wrangle, point) — two spawn paths
-Outer filter: `is_tree_node == 1`. Two independent paths:
+Outer filter: `is_tree_node == 1 AND active == 1`. The `active` check skips dead nodes so any kernel that kills a tip mid-frame (currently `allometric_cull`; future: damage, disease) can't produce orphan children. Two independent spawn paths:
 
 **Tip extension** — fires on `is_tip == 1 AND arc_since_spawn >= step_size`:
 - Add child at `v@P` (parent's current position — tail). Polyline parent→child.
@@ -236,17 +249,6 @@ Runs over every tree node. Skips tips (they keep their spawn-time `branch_radius
 
 Ordering with self_collide: `self_collide` on frame N uses `branch_radius` as written by murray_finalize at end of frame N-1 — one-frame lag, imperceptible at current step sizes.
 
-### vigor_accumulate (OpenCL @KERNEL) — interior pressure bookkeeping
-Runs over every point. Filter: `is_tree_node && !is_tip && att_count > 0`. For each qualifying interior node:
-- Decode raw (unaveraged) attract sum: `signal = bg_decode_dir(att_*)`.
-- `lateral_pressure += length(signal) * dt`.
-- `last_att_force = signal` (stored for topology's lateral-spawn orientation).
-- Reset `att_*` / `att_count` to 0.
-
-Why a separate kernel: integrate's `is_tip<0.5` early-return is load-bearing (interior `P` must never move to preserve polyline coherence), so interior bookkeeping can't live there. This kernel owns the interior-accumulator lifecycle now — classical SCA used to reset interior `att_*` in topology's immediate-branch path, but with vigor, branching is threshold-gated (every N frames, not every frame), so `att_*` would compound without a per-frame reset.
-
-Placement: after `cull` (cull reads `P` but not `att_*`), before `topology` (which reads `lateral_pressure` to decide lateral spawn).
-
 ### cull (OpenCL @KERNEL) — attractor proximity kill
 Runs over attractors only (early-return on `is_attractor < 0.5` or `active < 0.5`).
 
@@ -269,7 +271,8 @@ Strips transient grid + lookup attribs before feedback: `cell_count`, `cell_star
 **Tree nodes:**
 - Identity: `P`, `is_tree_node=1`, `is_attractor=0`, `active=1`, `is_tip` (1=tip, 0=interior), `birth_time`.
 - Physics state (tips; zeroed on interior): `v@velocity`, `f@arc_since_spawn`.
-- Attract accumulator (reset on tips by integrate, on interior by vigor_accumulate): `i@att_ix/iy/iz`, `i@att_count`.
+- Allometric state: `f@arc_total_since_lateral` — accumulated arc length since this branch's origin (most recent lateral spawn, or seed for trunk lineage). Carried forward on tip-extension; reset to 0 on lateral spawn. Consumed by `allometric_cull`.
+- Attract accumulator (reset every frame by integrate on both tip and interior branches): `i@att_ix/iy/iz`, `i@att_count`.
 - Shared contributors accumulator (reset every frame by integrate): `v@force_acc` (plain float3; writers all target their own point, no atomic needed).
 - Vigor state: `i@split_depth` (bifurcation count; seed=0, increments on lateral spawn only), `f@lateral_pressure` (interior pull accumulator, reset on lateral spawn), `v@last_att_force` (direction of last accumulated pull, used to orient lateral child).
 - Self-collide state: `i@parent_id` (ptnum of parent; rebuilt each frame by resolve_parent_id from parent_stable_id; seed=-1), `f@branch_radius` (per-node radius; seed=`base_radius`, mainline inherits unchanged, lateral multiplies by `taper_decay` — then overwritten every frame on interior nodes by Murray's finalize).
@@ -326,5 +329,9 @@ See the plan's "Force contract enforcement" guardrail for failure modes.
 | `self_collide_strength` | float | 1.0 | scales the self-collide force |
 | `self_collide_range` | float | 1.0 | multiplier on `r_me + r_other` — personal-space buffer (>1 = buffer, <1 = overlap allowed) |
 | `ancestor_hops` | int | 4 | bidirectional `parent_id` walk depth for ancestor exclusion |
-| `murray_enable` | int | 1 | toggle per-frame tips→root radius propagation on `murray_finalize` |
+| `murray_enable` | int | 1 | Switch-gate for `murray_propagate` + `murray_finalize` |
 | `murray_exponent` | float | 2.0 | Murray's p: 2=da Vinci / pipe model (cross-section conservation), 3=Murray (hydrodynamic optimum) |
+| `allometric_enable` | int | 1 | Switch-gate for `allometric_cull` |
+| `allometric_k` | float | ~2.0 | scene-scaled; L_max = k × r^exp. Rough start: `step_size × 100 / base_radius^exp` |
+| `allometric_exponent` | float | 0.6667 | McMahon canonical; lower = more aggressive thin-branch death |
+| `vigor_enable` / `self_collide_enable` / `surface_enable` / `density_enable` / `photo_enable` | int | per-feature | Switch-gates for optional subsystems (bypass node when 0) |
