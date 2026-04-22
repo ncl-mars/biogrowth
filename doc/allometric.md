@@ -32,21 +32,38 @@ Single-line addition in the tip writeback block, right after `@arc_since_spawn.s
 
 Binding: `#bind point &arc_total_since_lateral float`. Cost: one add per tip per frame. Already tip-only (integrate early-returns on non-tips).
 
-### `cull` — consume
+### `allometric_cull` — new dedicated tree-node kernel
 
-New branch inside the cull kernel, gated on `allometric_enable`:
+The existing `cull` kernel iterates attractors (stall + kill_radius proximity), so it's the wrong work-item domain for a per-tip check. Add a standalone OCL SOP iterating tree nodes:
 
 ```cl
-if (@allometric_enable >= 1 && @is_tree_node >= 0.5 && @is_tip >= 0.5) {
+#include "$HIP/scripts/ocl/include/biogrowth.cl"
+
+#bind point  &P                       float3
+#bind point   is_tree_node            int   read
+#bind point   is_tip                  int   read
+#bind point   branch_radius           float read
+#bind point   arc_total_since_lateral float read
+#bind point  &active                  int
+
+#bind parm   allometric_enable   int   val=1
+#bind parm   allometric_k        float val=4.6
+#bind parm   allometric_exponent float val=0.6667
+
+@KERNEL
+{
+    if (@allometric_enable < 1)  return;
+    if (@is_tree_node < 0.5)     return;
+    if (@is_tip       < 0.5)     return;
+
     float L_max = @allometric_k * pow(@branch_radius, @allometric_exponent);
     if (@arc_total_since_lateral > L_max) {
         @active.set(0);
-        return;                    // no point running the attractor-proximity check
     }
 }
 ```
 
-Binding: `branch_radius` (read), `arc_total_since_lateral` (read), `&active`. Cost: one pow + compare per tip per frame. Negligible.
+`&P float3` bound writable only to drive work-item count (per SOP OCL rule); P is never mutated. Cost: one pow + compare per tip per frame. Negligible.
 
 ### `topology` — inherit / reset
 
@@ -88,13 +105,13 @@ Later subtree thickening (Murray pushes a node's radius up as its descendants gr
 
 ## Pipeline
 
-No pipeline change. The accumulation and consumption slot into existing kernels:
+One new node (`allometric_cull`) inserted between `integrate` and `topology`:
 
 ```
-… integrate (accumulate) → vigor_accumulate → topology (inherit/reset) → cull (consume) → …
+… integrate (accumulate) → allometric_cull (consume) → vigor_accumulate → topology (inherit/reset) → cull → …
 ```
 
-Order matters: `integrate` must accumulate before `cull` reads, and `topology` must propagate on spawn before next frame's `integrate` accumulates. Current order satisfies both.
+Order matters: `integrate` must accumulate before `allometric_cull` reads, and `topology` must propagate on spawn before next frame's `integrate` accumulates. Placing `allometric_cull` right after `integrate` also means a tip that crosses its limit is deactivated before `topology` could spawn a child from it this frame.
 
 ## Staged sequence
 
@@ -139,12 +156,12 @@ Live code (AppData\Temp\*, current session prefixes — will change on reboot):
 - `56_set_seed_snippet.vfl` — add init
 - `SetAttractor` snippet — defensive init
 - `41_topology_snippet.vfl` — inherit (tip path) + reset (lateral path)
-- `47_integrate_kernelcode.cl` — binding + accumulate line
-- Cull kernel — binding + gated cull branch
+- `52_integrate_kernelcode.cl` — binding + accumulate line
+- `1048_allometric_cull_kernelcode.cl` — new dedicated kernel
 
 Real files:
 - `hou/scripts/vex/sop/biogrowth_set_seed.vfl`, `biogrowth_set_attractor.vfl`, `biogrowth_topology.vfl`
-- `hou/scripts/ocl/sop/biogrowth_integrate.cl`, cull tracking copy
+- `hou/scripts/ocl/sop/biogrowth_integrate.cl`, `biogrowth_allometric_cull.cl` (new tracking copy)
 - `doc/network.md`, `doc/biological-rules.md`, `doc/todo.md`, `memory/project_biogrowth.md`
 
 ## Verification
