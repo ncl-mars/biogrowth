@@ -15,6 +15,10 @@
 
 Clamp `lateral_count` per tree_node (e.g. `max_laterals_per_node = 4`) so tight `kill_radius` values don't let a single node spawn a swarm of laterals. Biologically grounded: finite axillary buds per node (1 alternate, 2 opposite, 3+ whorled). Gate in [biogrowth_topology.vfl](../hou/scripts/vex/sop/biogrowth_topology.vfl) lateral-spawn branch, and early-return in `grid_count` / `grid_scatter` for saturated non-tip nodes so they don't occupy grid cells that would cull valid neighbors.
 
+## Later: arc_total_since_seed attribute
+
+Cumulative path length from root to each node — complements `arc_total_since_lateral` (which resets per segment) and `arc_since_spawn` (which resets per step). Init 0 on seed, accumulate per-frame in integrate, inherit on both tip extension and lateral spawn (no reset). Useful for age-like proxies, apical-dominance decay, depth/length-based thickness curves, or length-scaled variants of the per-node lateral cap.
+
 ## Later: second pass on biological realism
 
 Four remaining candidate rules in the Murray spirit — phyllotaxis (golden-angle laterals), Leonardo's branching-angle rule, reaction/compression wood, branch autonomy (self-pruning by light debt). Plus damage accumulator as an orthogonal event bus. Ranked and sketched in [biological-rules.md](biological-rules.md). Next recommended: phyllotaxis (cheapest visible gain — angle-pick in topology's lateral spawn) or dominance suppression (needs the int-atomic cross-point revival — see [acc-int-atomic-revival.md](acc-int-atomic-revival.md)).

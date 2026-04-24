@@ -2,7 +2,8 @@ if (i@is_tree_node < 1) return;
 if (i@active < 1) return;         // ← skip dead nodes (allometric/cull may have killed them this frame)
 
 // ----- Tip extension: linear growth along arc-length ----------------------
-if (i@is_tip == 1 && f@arc_since_spawn >= chf("step_size")) {
+if (i@is_tip == 1 && f@arc_since_spawn >= chf("step_size")) 
+{
     int child = addpoint(0, v@P);
     setpointattrib(0, "is_tree_node",    child, 1);
     setpointattrib(0, "is_attractor",    child, 0);
@@ -33,9 +34,9 @@ if (i@is_tip == 1 && f@arc_since_spawn >= chf("step_size")) {
 
     //mcmahon
     setpointattrib(0, "arc_total_since_lateral", child, f@arc_total_since_lateral);
-
+    // phyllo
     setpointattrib(0, "lateral_count", child, i@lateral_count);
-
+    setpointattrib(0, "phyllo_index", child, i@phyllo_index + 1);
 
     int prim = addprim(0, "polyline");
     addvertex(0, prim, @ptnum);
@@ -48,15 +49,70 @@ if (i@is_tip == 1 && f@arc_since_spawn >= chf("step_size")) {
 }
 
 // ----- Interior branching: vigor-gated lateral spawn ---------------------
-if (i@is_tip == 0) {
-    float threshold = chf("vigor_base_threshold")
-                      * (1.0 + float(i@split_depth) * chf("vigor_penalty"));
-    if (f@lateral_pressure >= threshold) {
-        // Orient the new tip along the last accumulated pull direction.
-        vector dir    = normalize(v@last_att_force);
-        vector init_v = dir * 1e-3;   // tiny nudge; integrator takes over
+if (i@is_tip == 0) 
+{
+    float threshold = chf("vigor_base_threshold") * (1.0 + float(i@split_depth) * chf("vigor_penalty"));
+    
+    if (f@lateral_pressure >= threshold || ch("vigor_filter_enable") < 1) 
+    {
+        vector dir, init_v;
 
-        int child = addpoint(0, v@P);
+        if(ch("phyllo_enable") > 0)
+        {
+            // ----- Phyllotaxis: rotate emergence direction by golden angle -----
+            // 1. Parent tangent (velocity=0 on interior, so reconstruct from parent_id).
+            vector tangent = {0, 1, 0};   // fallback
+            int pid = i@parent_id;
+            if (pid >= 0) {
+                vector t = v@P - point(0, "P", pid);
+                if (length2(t) > 1e-12) tangent = normalize(t);
+            }
+
+            // 2. Azimuth base: last_att_force projected perpendicular to tangent.
+            // vector base = v@last_att_force - dot(v@last_att_force, tangent) * tangent;
+            // if (length2(base) < 1e-6) {
+            //     base = cross(tangent, {0, 1, 0});
+            //     if (length2(base) < 1e-6) base = cross(tangent, {1, 0, 0});
+            // }
+            // base = normalize(base);
+
+            // Deterministic base perpendicular to tangent — world-aligned reference.
+            vector base = cross(tangent, {0, 1, 0});
+            if (length2(base) < 1e-6) base = cross(tangent, {1, 0, 0});
+            base = normalize(base);
+
+
+            // 3. Rotate base around tangent by phyllo_angle × lateral_count.
+            matrix3 rot = ident();
+            // rotate(rot, radians(chf("phyllo_angle")) * float(i@lateral_count), tangent);
+            rotate(rot, radians(chf("phyllo_angle")) * float(i@phyllo_index), tangent);
+
+            vector azimuth = base * rot;
+
+            // 4. Pitch: either user-dialed (lerp) or Leonardo (geometric).
+            if (ch("leonardo_enable") > 0) 
+            {
+                float r_parent  = max(f@branch_radius, 1e-6);
+                float r_lateral = chf("base_radius") * chf("taper_decay");
+                float ratio     = clamp(r_lateral / r_parent, 0.0, 1.0);
+                float theta     = acos(ratio * ratio);   // angle from tangent; thin laterals peel off near 90°
+                dir = normalize(azimuth * sin(theta) + tangent * cos(theta));
+            } 
+            else 
+            {
+                // lateral_pitch=0 → perpendicular; =1 → parallel to trunk.
+                dir = normalize(lerp(azimuth, tangent, chf("lateral_pitch")));
+            }
+        }
+        else
+        {
+            dir    = normalize(v@last_att_force);
+        }
+
+        init_v = dir * chf("lateral_init_speed");
+
+
+        int child = addpoint(0, @P);
         setpointattrib(0, "is_tree_node",    child, 1);
         setpointattrib(0, "is_attractor",    child, 0);
         setpointattrib(0, "is_tip",          child, 1);
@@ -80,20 +136,23 @@ if (i@is_tip == 0) {
         setpointattrib(0, "stable_id",        child, -1);  // placeholder
         setpointattrib(0, "parent_stable_id", child, i@stable_id);
 
-        
-        // setpointattrib(0, "branch_radius", child, f@branch_radius * chf("taper_decay"));  // lateral: taper
         setpointattrib(0, "branch_radius", child, chf("base_radius") * chf("taper_decay"));
         setpointattrib(0, "is_lateral_start", child, 1);
         setpointattrib(0, "murray_acc", child, 0);
 
         setpointattrib(0, "arc_total_since_lateral", child, 0.0);
 
+        //phylotaxie
         setpointattrib(0, "lateral_count", child, 0);
+        setpointattrib(0, "phyllo_index", child, 0 );
 
         int prim = addprim(0, "polyline");
         addvertex(0, prim, @ptnum);
         addvertex(0, prim, child);
 
+        // Increment count on THIS node (for next lateral from the same interior).
+        i@lateral_count = i@lateral_count + 1;
+        
         // Reset parent's pressure so it doesn't re-spawn every frame.
         // (att_* is reset every frame by vigor_accumulate — not here.)
         f@lateral_pressure = 0;
