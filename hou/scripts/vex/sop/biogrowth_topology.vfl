@@ -21,7 +21,7 @@ if (i@is_tip == 1 && f@arc_since_spawn >= chf("step_size")) {
 
     setpointattrib(0, "split_depth",      child, i@split_depth);       // inherit parent's depth
     setpointattrib(0, "lateral_pressure", child, 0.0);
-    setpointattrib(0, "last_acc_force",   child, {0, 0, 0});
+    setpointattrib(0, "last_att_force",   child, {0, 0, 0});
 
     setpointattrib(0, "parent_id",     child, @ptnum);
     setpointattrib(0, "stable_id",        child, -1);  // placeholder
@@ -33,6 +33,8 @@ if (i@is_tip == 1 && f@arc_since_spawn >= chf("step_size")) {
 
     //mcmahon
     setpointattrib(0, "arc_total_since_lateral", child, f@arc_total_since_lateral);
+
+    setpointattrib(0, "lateral_count", child, i@lateral_count);
 
 
     int prim = addprim(0, "polyline");
@@ -51,7 +53,7 @@ if (i@is_tip == 0) {
                       * (1.0 + float(i@split_depth) * chf("vigor_penalty"));
     if (f@lateral_pressure >= threshold) {
         // Orient the new tip along the last accumulated pull direction.
-        vector dir    = normalize(v@last_acc_force);
+        vector dir    = normalize(v@last_att_force);
         vector init_v = dir * 1e-3;   // tiny nudge; integrator takes over
 
         int child = addpoint(0, v@P);
@@ -72,7 +74,7 @@ if (i@is_tip == 0) {
 
         setpointattrib(0, "split_depth",      child, i@split_depth + 1);  // lateral increments
         setpointattrib(0, "lateral_pressure", child, 0.0);
-        setpointattrib(0, "last_acc_force",   child, {0, 0, 0});
+        setpointattrib(0, "last_att_force",   child, {0, 0, 0});
 
         setpointattrib(0, "parent_id",     child, @ptnum);
         setpointattrib(0, "stable_id",        child, -1);  // placeholder
@@ -86,6 +88,7 @@ if (i@is_tip == 0) {
 
         setpointattrib(0, "arc_total_since_lateral", child, 0.0);
 
+        setpointattrib(0, "lateral_count", child, 0);
 
         int prim = addprim(0, "polyline");
         addvertex(0, prim, @ptnum);
@@ -94,7 +97,7 @@ if (i@is_tip == 0) {
         // Reset parent's pressure so it doesn't re-spawn every frame.
         // (att_* is reset every frame by vigor_accumulate — not here.)
         f@lateral_pressure = 0;
-        v@last_acc_force   = {0, 0, 0};
+        v@last_att_force   = {0, 0, 0};
     }
 }
 
