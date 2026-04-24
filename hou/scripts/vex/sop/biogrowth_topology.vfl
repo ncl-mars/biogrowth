@@ -49,7 +49,7 @@ if (i@is_tip == 1 && f@arc_since_spawn >= chf("step_size"))
 }
 
 // ----- Interior branching: vigor-gated lateral spawn ---------------------
-if (i@is_tip == 0) 
+if (i@is_tip == 0 && i@att_count > 0)
 {
     float threshold = chf("vigor_base_threshold") * (1.0 + float(i@split_depth) * chf("vigor_penalty"));
     
