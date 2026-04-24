@@ -86,4 +86,8 @@ inline bool bg_grid_eligible(int split_depth, int frame,
     return ((frame + phase) % period) == 0;
 }
 
+
+#define BG_DOMINANCE_SCALE 1000.0f
+
+
 #endif // __BIOGROWTH_CL__
