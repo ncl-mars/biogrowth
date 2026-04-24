@@ -61,6 +61,25 @@ Priority order to investigate when A/B exposes a bottleneck:
 7. **`blast_unactive`** — point deletion in Houdini is not free; cost spikes on cull-heavy frames.
 8. **VDB sampling inside integrate** — `collision_sdf.worldSample` + `worldGradient` + `avoid_weight` + `response_type` + `irradiance` can stack. Each extra VDB bound = extra per-tip cost.
 
+## Landed optimizations
+
+### `resize_sid_lookup` — deleted (preallocation outside solver)
+
+**Symptom:** node dominated the profiler at >250 tree_nodes, scaling weirdly with total point count (tree + attractors). Arithmetic was trivial (one `len()` + conditional `resize()`) — cost was in VEX-wrangle-touches-detail-array machinery.
+
+**Investigations that didn't help:**
+- Amortized doubling of the resize target (`max(n, cur*2)` instead of exact `n`) — no improvement. Confirms the cost wasn't the reallocation itself.
+- Making `sid_to_ptnum` persistent across frames (removing from `del_grid_attr` strip list) — also didn't help.
+
+**Fix that worked:** pre-allocate `sid_to_ptnum` once outside the solver to a fixed size, delete the resize wrangle entirely. One-time upstream wrangle (piggybacked on `set_stable_counter`):
+```vex
+i@next_stable_id = 1;
+resize(i[]@sid_to_ptnum, chi("max_stable_ids"));   // e.g. 2,000,000
+```
+Solver graph no longer contains `biogrowth_resize_sid_lookup`. Zero per-frame cost for the resize path. Trade: ~8 MB of always-allocated int array for 2M entries — negligible (a 2K RGBA float image is 4× larger). Overflow guardrail: `resolve_sid_scatter` writes silently fail on out-of-bounds; if a sim exceeds `max_stable_ids`, bump and restart.
+
+**Impact:** removed as top-1 hotspot; new top-3 are `resolve_sid_scatter`, `assign_sids`, `cull` — see below.
+
 ## Known hotspots (observed)
 
 ### `resize_sid_lookup` detail wrangle
@@ -75,6 +94,41 @@ Dominant cost once scene grows past ~250 tree_nodes. The arithmetic is trivial (
 - Expose `max_stable_ids` as a solver spare parm (or outside-solver wrangle parm) for per-scene tuning.
 
 Fallback if preallocation is too rigid: migrate the wrangle to an OCL detail-write kernel (`#bind detail &sid_to_ptnum int[]`). Bypasses VEX-wrangle overhead, keeps dynamic sizing.
+
+### Stable-id management (`resolve_sid_scatter` + `assign_sids`)
+
+After the `resize_sid_lookup` preallocation fix, these two became the top of the list (~4s each in the large scene). Both run over every point in the merged stream — mostly attractors in scenes with heavy attractor density. Attractors get stable_ids assigned and scattered into `sid_to_ptnum` even though nothing ever looks them up (no kernel walks attractor parent chains).
+
+**Fix 1 — `resolve_sid_scatter`: skip attractors.**
+One-line guard in the kernel:
+```cl
+if (@is_attractor > 0.5 || @stable_id < 0) return;
+```
+In a 500k-attractor / 5k-tree_node scene, cuts the scatter's per-frame work by ~100×.
+
+**Fix 2 — `assign_sids`: migrate to OCL with atomic_inc.**
+The serial detail wrangle was required because VEX lacks an atomic-increment-and-return inside detail wrangles. OCL has `atomic_inc` which returns the pre-increment value:
+
+```cl
+#bind point   is_attractor     int   read
+#bind point   &stable_id       int
+#bind detail  &next_stable_id  int
+
+@KERNEL
+{
+    if (@is_attractor > 0.5 || @stable_id >= 0) return;
+    __global int* counter = (__global int*)@next_stable_id.data;
+    @stable_id.set(atomic_inc(counter));
+}
+```
+Becomes parallel, no serial point-by-point walk. Should drop `assign_sids` out of the top hotspots entirely.
+
+**Prerequisite:** confirm attractors don't need stable_ids. If `set_attractor` currently seeds them with `stable_id = -1` (so the old wrangle picks them up), change to a non-negative sentinel ignored by the new guards, or leave `-1` and let both kernels guard on `is_attractor`.
+
+**Staging:**
+1. Add `is_attractor` guard to `resolve_sid_scatter` — one-line change, measure.
+2. Write new `biogrowth_assign_sids.cl` OCL kernel, replace the VEX wrangle in the solver — measure.
+3. Re-profile; the next bottleneck is probably `cull` (currently 3.4s, linear in attractor count).
 
 ## Expected quick wins
 
