@@ -7,10 +7,12 @@ GPU-accelerated Space Colonization Algorithm (Runions 2007) in Houdini, running 
 A seed point grows into a branching polyline tree through a swarm of attractor points. Each frame:
 
 1. Attractors pick the closest tree-node in their perception radius (winner-take-all, via a uniform grid).
-2. Tip nodes integrate under accumulated force (attract + tropism + future VDB contributors) using semi-implicit Euler.
-3. When a tip has traveled `step_size` of arc length, topology spawns a child; the parent becomes an interior node and freezes.
-4. Interior nodes that still get picked by attractors spawn side-branches (classical SCA branching).
-5. Attractors within `kill_radius` of any tree-node, or stalled for `stall_frames`, are culled.
+2. Tip nodes integrate under accumulated force (attract + tropism + VDB contributors + self-collide) using semi-implicit Euler. Avoid / collision / McMahon allometric limit are fused into the same kernel.
+3. Interior nodes accumulate pull into `lateral_pressure`; when it crosses a threshold (modulated by vigor + apical dominance) they spawn a side-branch. Lateral orientation comes from phyllotaxis (golden-angle azimuth) + Leonardo (force-balance pitch) when enabled, with per-node cap on how many laterals a single node can emit.
+4. When a tip has traveled `step_size` of arc length, topology spawns a child; the parent becomes an interior node and freezes.
+5. Murray's rule propagates radii tips → root (`r_parent^p = Σ r_child^p`) one hop per frame, with optional gravity-biased reaction-wood thickening.
+6. Apical dominance flows child → parent one hop per frame, suppressing lateral sprouting on young wood near active leaders (reiteration emerges for free when a leader dies).
+7. Attractors within `kill_radius` of any tree-node are culled.
 
 Only **tips** move under physics — interior geometry can never drift, so polyline coherence is preserved by construction.
 
@@ -19,11 +21,20 @@ Only **tips** move under physics — interior geometry can never drift, so polyl
 ```
 doc/                           Project documentation
   biogrowth-plan.md            Physics refactor plan (landed 2026-04-18)
-  network.md                   Live SOP network + pipeline
+  network.md                   Live SOP network + pipeline (canonical)
   physics.md                   Integrator survey (semi-implicit Euler decision)
-  vdb-constraints.md           Next: VDB force-contributor chain (Phase 2)
-  optimization.md              Retired optimizations (grid_dirty, …)
-  todo.md                      Short-term tasks
+  vdb-constraints.md           VDB force-contributor chain (landed Stages 1–4)
+  vigor.md                     Depth-cycled grid filter + lateral pressure
+  self-collide.md              27-cell tip repulsion with ancestor walk
+  murray-rule.md               Tips-root radius propagation (r_parent^p = Σ r_child^p)
+  sweep-meshing.md             Per-frame tube meshing outside the solver
+  allometric.md                McMahon length limit (L_max = k × r^exp)
+  reaction-wood.md             Gravity-biased Murray thickening
+  apical-dominance.md          Auxin-like suppression, topology threshold consumer
+  biological-rules.md          Candidate rules inventory + rankings
+  acc-int-atomic-revival.md    Cross-point int fixed-point accumulator recipe
+  optimization.md              Retired optimizations (grid_dirty, stall_frames, …)
+  todo.md                      Short-term tasks + landed log
   existing_houdini_tools.md    Notes on native Houdini nodes we could leverage
 
 hou/
@@ -49,11 +60,15 @@ Outside solver:
 
 Inside solver (per frame):
   merge_new_attractors
-    → grid_bounds → grid_count → prefix_sum → grid_scatter   (uniform grid rebuild)
-    → attract                                                 (attractors pick a tree-node)
-    → integrate                                               (tips step under force)
-    → topology                                                (spawn children at arc-length)
-    → cull                                                    (kill attractors)
+    → [resolve sid chain]                                       (rebuild parent_id from parent_stable_id)
+    → grid_bounds → grid_count → prefix_sum → grid_scatter      (uniform grid rebuild)
+    → attract                                                   (attractors pick a tree-node)
+    → [surface / density / photo / self_collide contributors]   (soft force plugins)
+    → integrate                                                 (tips step; fused avoid + collision + vigor + allometric)
+    → murray_propagate → murray_finalize                        (radius propagation; reaction-wood optional)
+    → dominance_step  → dominance_finalize                      (apical dominance signal)
+    → cull                                                      (kill attractors near tree-nodes)
+    → topology                                                  (spawn children / laterals; reads this-frame radii + dominance)
     → del_unactive1 → blast_unactive → del_grid_attr
 ```
 
@@ -61,8 +76,8 @@ See [doc/network.md](doc/network.md) for the full node-by-node breakdown, attrib
 
 ## Status
 
-- **Branch `develop`** — physics refactor landed (semi-implicit Euler, tips-only integrator, interior branching). Runs 600k+ points at frame 175 in real interactive time at current scale.
-- **Branch `feature/vdb-constraints`** — next phase: VDB force contributors (obstacle SDF repulsion, surface projection, density follow, phototropism) as a chain between `attract` and `integrate`. Plan: [doc/vdb-constraints.md](doc/vdb-constraints.md).
+- **Branch `develop`** — physics refactor, VDB contributors (avoid / collision / surface / density / photo), vigor, self-collide, Murray + stable-id refactor, sweep meshing, allometric, phyllotaxis + per-node lateral cap + Leonardo pitch, reaction wood, and apical dominance all landed. Runs 600k+ points at interactive rates.
+- **Next candidates** — branch autonomy (light-debt self-pruning, depends on photo VDB bus), damage accumulator (event bus composing with dominance + Murray + cull for reiteration / dieback), `arc_total_since_seed` for length-based tuning curves. See [doc/todo.md](doc/todo.md) and [doc/biological-rules.md](doc/biological-rules.md).
 
 ## Requirements
 
