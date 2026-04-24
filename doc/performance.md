@@ -61,6 +61,21 @@ Priority order to investigate when A/B exposes a bottleneck:
 7. **`blast_unactive`** — point deletion in Houdini is not free; cost spikes on cull-heavy frames.
 8. **VDB sampling inside integrate** — `collision_sdf.worldSample` + `worldGradient` + `avoid_weight` + `response_type` + `irradiance` can stack. Each extra VDB bound = extra per-tip cost.
 
+## Known hotspots (observed)
+
+### `resize_sid_lookup` detail wrangle
+
+Dominant cost once scene grows past ~250 tree_nodes. The arithmetic is trivial (one `len()` check + conditional `resize()`) — cost is in VEX-wrangle-touches-detail-array machinery. Amortized doubling of the resize target didn't help (confirmed: cost isn't the allocation). Making the array persistent across frames (removing from `del_grid_attr` strip list) also didn't help.
+
+**Proposed fix: delete the node, pre-allocate `sid_to_ptnum` once outside the solver.**
+- One-time upstream wrangle: `resize(i[]@sid_to_ptnum, chi("max_stable_ids"));` with a generous fixed size (e.g. 2M entries = ~8 MB).
+- Remove `biogrowth_resize_sid_lookup` from the solver graph entirely.
+- `resolve_sid_scatter` + `resolve_parent_id` work unchanged — they write/read into preallocated slots.
+- Overflow guardrail: if sim exceeds `max_stable_ids`, scatter writes silently fail on out-of-bounds; bump the number and restart.
+- Expose `max_stable_ids` as a solver spare parm (or outside-solver wrangle parm) for per-scene tuning.
+
+Fallback if preallocation is too rigid: migrate the wrangle to an OCL detail-write kernel (`#bind detail &sid_to_ptnum int[]`). Bypasses VEX-wrangle overhead, keeps dynamic sizing.
+
 ## Expected quick wins
 
 Without measuring, candidate optimizations ranked by likely payoff:
