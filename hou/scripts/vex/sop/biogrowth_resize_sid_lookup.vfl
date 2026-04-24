@@ -1,0 +1,2 @@
+int n = i@next_stable_id;
+if (len(i[]@sid_to_ptnum) < n) resize(i[]@sid_to_ptnum, n);

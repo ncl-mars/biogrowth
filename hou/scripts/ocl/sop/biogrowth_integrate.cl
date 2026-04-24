@@ -45,13 +45,21 @@
 #bind parm friction         float  val=0.3
 #bind parm restitution      float  val=0.5
 
+#bind point   branch_radius           float read
+
+#bind parm allometric_enable   int   val=1
+#bind parm allometric_k        float val=1.0
+#bind parm allometric_exponent float val=0.6667
+#bind parm allometric_curve    float val=2.0
+
+
 @KERNEL
 {
     // ----- filter -----
     if (@is_tree_node < 0.5) return;
     
-    if (@is_tip       > 0.5)
-    {
+    if (@is_tip       > 0.5){
+
         // ----- 1. external force contributors -----
         float3 att_force = (float3)(0.0f, 0.0f, 0.0f);
         if (@att_count > 0) {
@@ -87,6 +95,16 @@
         float damp = max(0.0f, 1.0f - @damping * dt);
         v = (v + a * dt) * damp;
         v = limit(v, @max_speed);
+
+        if(@allometric_enable > 0.5){
+
+            float L_max = @allometric_k * pow(@branch_radius, @allometric_exponent);
+            if (L_max > 0.0f) {
+                float ratio = clamp(@arc_total_since_lateral / L_max, 0.0f, 1.0f);
+                float gf    = 1.0f - pow(ratio, @allometric_curve);   // 1→0 as ratio→1
+                v *= gf;
+            }
+        }
 
         float3 dP     = v * dt;
         float  dP_len = length(dP);
@@ -130,8 +148,8 @@
         @force_acc.set(0.0f);
     }
 
-    else
-    {
+    else{
+
         if (@att_count   <= 0)   return;
 
         float3 f = bg_decode_dir(@att_ix, @att_iy, @att_iz);   // raw sum, no averaging
@@ -140,6 +158,7 @@
         @last_att_force.set(f);
 
         // Reset interior accumulators (see header).
-        @att_ix.set(0); @att_iy.set(0); @att_iz.set(0); @att_count.set(0);
+        @att_ix.set(0); @att_iy.set(0); @att_iz.set(0); 
+        // @att_count.set(0); // reset in topology
     }
 }

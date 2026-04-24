@@ -84,7 +84,7 @@ The current vigor system approximates apical dominance with a depth penalty (dep
 
 **Implementation sketch.** Each tip emits a "dominance" signal that decays with distance down its own lineage. Interior nodes accumulate received dominance; high accumulation raises the lateral-sprout threshold. Two structural options:
 
-- **Kernel-only (preferred).** Tip writes `dominance_strength` into its parent's `f@dominance_acc` each frame. A second pass propagates `dominance_acc` one hop further with decay (`parent.dominance_acc += self.dominance_acc × decay`). After N frames, dominance reaches N hops deep from each tip — matches Murray's "one hop per frame, transitive over time" pattern. Topology's lateral threshold becomes `vigor_base_threshold × (1 + d × vigor_penalty) × (1 + k × dominance_acc)`.
+- **Kernel-only (preferred).** Tip writes `dominance_strength` into its parent's `f@dominance_acc` each frame. A second pass propagates `dominance_acc` one hop further with decay (`parent.dominance_acc += self.dominance_acc × decay`). After N frames, dominance reaches N hops deep from each tip — matches Murray's "one hop per frame, transitive over time" pattern. Topology's lateral threshold becomes `lateral_base_threshold × (1 + d × vigor_penalty) × (1 + k × dominance_acc)`.
 - **Explicit graph walk.** Per-frame tips→root traversal; more exact but expensive (multi-pass inner loop). Defer unless the per-frame propagation looks wrong.
 
 **Cost.** One extra kernel on the same tips→root pattern as Murray. Cheap.

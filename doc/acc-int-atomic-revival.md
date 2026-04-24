@@ -122,7 +122,7 @@ The consumer is usually the rule that the signal modulates — for dominance, th
 float dominance = (float)@dominance_acc / BG_DOMINANCE_SCALE;
 
 // Modulate lateral-spawn threshold (higher dominance → harder to spawn laterals)
-float threshold = @vigor_base_threshold
+float threshold = @lateral_base_threshold
                 * (1.0f + @vigor_penalty    * split_depth)
                 * (1.0f + @dominance_weight * dominance);
 

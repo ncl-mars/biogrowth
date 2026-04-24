@@ -85,7 +85,7 @@ No averaging by `att_count`: a node picked by more attractors legitimately *shou
 
 **Threshold — vigor curve.**
 ```
-branch_threshold(d) = vigor_base_threshold * (1 + d * vigor_penalty)
+branch_threshold(d) = lateral_base_threshold * (1 + d * vigor_penalty)
 ```
 Low depth → low threshold → sprouts readily (high vigor). High depth → high threshold → dormant (low vigor).
 
@@ -113,7 +113,7 @@ A deep node only gets grid-eligible every N frames, so its `acc_*` is zero on no
 
 ### Tuning parms
 
-- `vigor_base_threshold` (float) — minimum accumulated pull for a depth-0 node to sprout.
+- `lateral_base_threshold` (float) — minimum accumulated pull for a depth-0 node to sprout.
 - `vigor_penalty` (float) — threshold growth per depth step.
 - `lateral_velocity_inherit` (float, 0..1, default 0.5) — how much of the parent's speed the lateral gets.
 
@@ -153,7 +153,7 @@ A deep node only gets grid-eligible every N frames, so its `acc_*` is zero on no
 - New lateral spawn branch (interior-node wrangle over tree nodes):
   ```vex
   if (i@is_tree_node >= 1 && i@is_tip < 1) {
-      float threshold = chf("vigor_base_threshold") * (1.0 + i@split_depth * chf("vigor_penalty"));
+      float threshold = chf("lateral_base_threshold") * (1.0 + i@split_depth * chf("vigor_penalty"));
       if (f@lateral_pressure >= threshold) {
           int child = addpoint(0, v@P);
           setpointattrib(0, "is_tree_node",     child, 1);
@@ -206,7 +206,7 @@ A deep node only gets grid-eligible every N frames, so its `acc_*` is zero on no
 
 ### Stage 3 — lateral branching
 - Topology sprouts laterals when `lateral_pressure >= branch_threshold(split_depth)`.
-- Tune `vigor_base_threshold`, `vigor_penalty`, `lateral_velocity_inherit`.
+- Tune `lateral_base_threshold`, `vigor_penalty`, `lateral_velocity_inherit`.
 - Verify: trees develop laterals off interior segments; deep lineages stay quiescent; frontier dominates.
 - **Commit as** `feat(vigor): lateral branching on depth-scaled pressure threshold`.
 

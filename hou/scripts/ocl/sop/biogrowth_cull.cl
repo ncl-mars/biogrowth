@@ -13,6 +13,7 @@
 
 #bind parm kill_radius float val=0.05
 
+
 @KERNEL
 {
     if (@is_attractor < 0.5) return;

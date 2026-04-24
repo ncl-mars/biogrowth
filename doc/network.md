@@ -2,7 +2,7 @@
 
 **Status:** documents the **post-physics-refactor** target state (see [biogrowth-plan.md](./biogrowth-plan.md)). Live code still reflects the pre-refactor direct-step model until Stage 1 ships. Re-verify node names/prefixes against AppData\Temp after each checkpoint.
 
-Last updated: 2026-04-22 (post-allometric landed: new `allometric_cull` node, vigor fused into integrate, topology `active` guard, Switch-gated feature toggles).
+Last updated: 2026-04-24 (post-apical-dominance landed: `dominance_step` + `dominance_finalize` between Murray and cull; Murray + dominance moved *before* topology so consumers read this-frame values; `vigor_base_threshold` renamed to `lateral_base_threshold`; per-node lateral cap via `max_laterals_per_node`; phyllotaxis + Leonardo pitch options in topology; reaction-wood gravity bias in `murray_propagate`).
 
 ### Two-era model
 - **Growth era (this network).** SCA solver grows the tree. Only **tips** integrate under physics; interior nodes freeze on losing tip status. Polyline coherence preserved by construction.
@@ -84,17 +84,21 @@ Indexing: 0-based throughout this doc (matches Houdini's native convention — `
               |  (27-cell self-repulsion; ancestor walk via parent_id)       |
               |                                                             |
        [OpenCL: integrate]  ←──────── input 1 ──────────────────────────────
-              |           (fused: tip physics + interior vigor accumulation)
-       [OpenCL: allometric_cull]   tip: arc_total_since_lateral > k·r^p → active=0
-              |                    (Switch-gated by `allometric_enable`)
-       [OpenCL: cull]
+              |           (fused: tip physics + interior vigor accumulation;
+              |            allometric length limit zeroes tip velocity in-kernel)
+       [OpenCL: murray_propagate]   child r^p → parent's murray_acc (atomic fixed-point;
+              |                     reaction-wood gravity bias multiplies contribution)
+       [OpenCL: murray_finalize]    interior r = murray_acc^(1/p); reset accumulator
+              |                     (Switch-gated by `murray_enable`)
+       [OpenCL: dominance_step]     tips emit strength → parent.dominance_acc;
+              |                     interiors emit own·decay → parent.dominance_acc
+       [OpenCL: dominance_finalize] @dominance = dominance_acc / SCALE; reset acc
+              |                     (Switch-gated by `dominance_enable`)
+       [OpenCL: cull]               attractor proximity kill
               |
        [Attribute Wrangle: topology]
-              |           (spawns children with stable_id=-1, parent_stable_id=parent.stable_id)
-       [OpenCL: murray_propagate]   child r^p → parent's murray_acc (atomic fixed-point)
-              |
-       [OpenCL: murray_finalize]    interior r = murray_acc^(1/p); reset accumulator
-              |
+              |           (reads this-frame branch_radius + dominance;
+              |            spawns children with stable_id=-1, parent_stable_id=parent.stable_id)
        [Group Expression: del_unactive1]   group "del" = @active==0
               |
        [Blast: blast_unactive]             group "del", delete non-selected off
@@ -104,7 +108,7 @@ Indexing: 0-based throughout this doc (matches Houdini's native convention — `
              OUT
 ```
 
-Order note: `[resolve sid chain] → attract → [soft contributors] → integrate → allometric_cull → cull → topology → murray_{propagate,finalize}`. Avoid and collision are inlined inside `integrate`. Vigor accumulation is also inside `integrate` (interior branch; see below). Any external soft contributor still sits between `attract` and `integrate` and writes its force into `force_acc`; `integrate` reads `force_acc` once at the top of its tip branch.
+Order note: `[resolve sid chain] → attract → [soft contributors] → integrate → murray_{propagate,finalize} → dominance_{step,finalize} → cull → topology`. Murray + dominance run *before* topology so it reads this-frame `branch_radius` and `dominance` (no one-frame lag on those consumers). Avoid and collision are inlined inside `integrate`. Vigor accumulation is also inside `integrate` (interior branch; see below). Allometric length limit (McMahon) is now a velocity-zero step inside `integrate` rather than a separate cull kernel. Any external soft contributor still sits between `attract` and `integrate` and writes its force into `force_acc`; `integrate` reads `force_acc` once at the top of its tip branch.
 
 **Feature enable pattern.** Optional subsystems (`vigor`, `self_collide`, `surface`, `density`, `photo`, `allometric_cull`, `murray`) are toggled by **Switch SOPs** bypassing their respective OCL nodes, driven by solver spare parms `<feature>_enable`. When a feature is off, the Switch routes geometry around the node — zero dispatch cost, and the graph self-documents which subsystems are active. In-kernel `_enable` guards are therefore absent from these nodes; the Switch is the single authority. Each bypassed contributor must leave the graph in a valid state (e.g. `force_acc` zero-init is fine because `integrate` consumes & resets it every frame; interior `lateral_pressure` stays 0 if vigor branch never writes to it — which is the desired "disabled" behavior).
 
@@ -215,10 +219,10 @@ Sample `sdf_new = collision_sdf.worldSample(P_new)`. If `sdf_new < surface_band`
 
 **Why fused.** As separate `avoid` / `integrate` / `collision` nodes the chain paid 3× kernel dispatches, 3× full-point filter pass (`is_tree_node` + `is_tip`), and `avoid` wrote its force into `acc_*` via int fixed-point atomics only to be decoded one node later by `integrate`. Fused: one dispatch, one filter, `v` / `P` live in registers from stage 1 through stage 5, one SDF sample pre-step + one post-step (both unavoidable — P moves between them). External soft contributors keep the `acc_*` plugin pattern for general extensibility; only avoid+collision are hardwired because they're a single wall-handling subsystem that always moves together.
 
-### allometric_cull (OpenCL @KERNEL) — McMahon length limit
-Runs over every tree node. Filter: `is_tree_node && is_tip`. For each tip: `L_max = allometric_k × pow(branch_radius, allometric_exponent)`. If `arc_total_since_lateral > L_max`, set `active=0`. Tip's `branch_radius` is its *seed* value — constant across the branch's lifetime (Murray only mutates interior radii) — so the check reads "thickness at birth", which is biologically correct: a lateral born thin stays thin, and is allowed to grow only as long as that thinness permits.
+### Allometric length limit (inside integrate)
+No longer a standalone cull kernel. The McMahon check (`L_max = allometric_k × branch_radius^allometric_exponent`) now runs inside `integrate`'s tip branch: when `arc_total_since_lateral > L_max`, the tip's velocity is zeroed for the frame (stops growth; the tip itself stays alive and may still receive damage / dominance / Murray contributions). Toggled by `allometric_enable` (in-kernel). Parms unchanged: `allometric_k`, `allometric_exponent`.
 
-Placed between `integrate` and `topology` so a killed tip can't spawn a child this frame (topology's `active<1` guard also catches it; see below). `&P` is bound writable as the work-item driver; P is never mutated. Switch-gated by `allometric_enable` (no in-kernel guard). Parms: `allometric_k` (scene-scaled, typical 0.2–3 at `step_size=0.01, base_radius=0.1`), `allometric_exponent` (0.6667 McMahon canonical).
+Previous archive: standalone `allometric_cull` with `active=0` — switched to velocity-zero because killing tips orphaned their future children and produced frame-to-frame flicker; stopping velocity is gentler and composes with dominance/Murray continuing to work on the now-frozen tip.
 
 ### topology (Attribute Wrangle, point) — two spawn paths
 Outer filter: `is_tree_node == 1 AND active == 1`. The `active` check skips dead nodes so any kernel that kills a tip mid-frame (currently `allometric_cull`; future: damage, disease) can't produce orphan children. Two independent spawn paths:
@@ -229,8 +233,14 @@ Outer filter: `is_tree_node == 1 AND active == 1`. The `active` check skips dead
 - Parent: `is_tip=0`, `arc_since_spawn -= step_size`, `velocity={0,0,0}` (frozen interior).
 - Early return — one spawn per point per frame.
 
-**Interior branching (vigor-gated lateral spawn)** — fires on `is_tip == 0 AND lateral_pressure >= threshold(split_depth)`, where `threshold(d) = vigor_base_threshold × (1 + d × vigor_penalty)`:
-- Orient along last accumulated pull: `dir = normalize(last_att_force)`, `init_v = dir × 1e-3` (tiny directional nudge; integrator takes over).
+**Interior branching (SCA-gated lateral spawn)** — fires on `is_tip == 0 AND att_count > 0 AND lateral_count < max_laterals_per_node AND lateral_pressure >= threshold`, where
+```
+threshold = lateral_base_threshold
+          × (1 + split_depth × vigor_penalty  × (vigor_filter_enable > 0))
+          × (1 + dominance_k  × f@dominance   × (dominance_enable    > 0))
+```
+— vigor and dominance modulators stack multiplicatively; each enable flag collapses its factor to 1 when disabled (zero-cost-when-off without a Switch-SOP):
+- Orient via phyllotaxis + Leonardo pitch (independently toggled): `phyllo_enable` rotates azimuth around parent-tangent by `phyllo_angle × phyllo_index` (golden-angle spiral); `leonardo_enable` sets pitch from radius ratio `cos(θ) = (r_lateral / r_parent)²` (force-balance) instead of user-dialed `lateral_pitch`. Both off → fallback `dir = normalize(last_att_force)`. `init_v = dir × lateral_init_speed`.
 - Add child at `v@P` (same position as parent). Polyline parent→child.
 - Child: `velocity = init_v`, `split_depth = parent.split_depth + 1` (lateral increments depth — bifurcations only), `lateral_pressure = 0`, `last_att_force = {0,0,0}`, rest matches tip-extension child.
 - Parent: `lateral_pressure = 0`, `last_att_force = {0,0,0}`. (Parent `att_*` is reset every frame by `vigor_accumulate`, not here.) Parent stays `is_tip=0`, `velocity={0,0,0}`.
@@ -248,6 +258,14 @@ Per-frame tips→root radius propagation, single-hop. Runs over every tree node 
 Runs over every tree node. Skips tips (they keep their spawn-time `branch_radius` — a tip has no children, so its accumulator is 0). For interior nodes: `branch_radius = (murray_acc / BG_MURRAY_SCALE)^(1/p)`, then zero `murray_acc` for next frame. Gated on `murray_enable` — when disabled, just clears the accumulator so `branch_radius` stays at spawn-time values; re-enabling picks up live without a sim restart.
 
 Ordering with self_collide: `self_collide` on frame N uses `branch_radius` as written by murray_finalize at end of frame N-1 — one-frame lag, imperceptible at current step sizes.
+
+**Reaction wood (gravity-biased Murray).** In-kernel toggle `reaction_wood_enable` inside `murray_propagate`. When on, the `r^p` contribution pushed into parent is multiplied by `1 + reaction_k × max(0, -dot(branch_axis, up))` where `branch_axis = normalize(child_P - parent_P)`. Only downward-pointing axes get a bonus — hanging/drooping branches thicken ancestors more than vertical ones. See [reaction-wood.md](reaction-wood.md).
+
+### dominance_step (OpenCL @KERNEL) — fused emit + propagate
+Runs over every tree node with a parent. Tips atomic_add `dominance_strength × BG_DOMINANCE_SCALE` into parent's `i@dominance_acc`; interior nodes atomic_add `own dominance × dominance_decay × SCALE` into parent's acc. One pass, one atomic per node. Signal walks child → parent one hop per frame; transitive over time. See [apical-dominance.md](apical-dominance.md).
+
+### dominance_finalize (OpenCL @KERNEL)
+Runs over every tree node. `f@dominance = dominance_acc / BG_DOMINANCE_SCALE; dominance_acc = 0`. Mirrors `murray_finalize` structure. Together with `dominance_step`, Switch-gated by `dominance_enable`.
 
 ### cull (OpenCL @KERNEL) — attractor proximity kill
 Runs over attractors only (early-return on `is_attractor < 0.5` or `active < 0.5`).
@@ -274,7 +292,9 @@ Strips transient grid + lookup attribs before feedback: `cell_count`, `cell_star
 - Allometric state: `f@arc_total_since_lateral` — accumulated arc length since this branch's origin (most recent lateral spawn, or seed for trunk lineage). Carried forward on tip-extension; reset to 0 on lateral spawn. Consumed by `allometric_cull`.
 - Attract accumulator (reset every frame by integrate on both tip and interior branches): `i@att_ix/iy/iz`, `i@att_count`.
 - Shared contributors accumulator (reset every frame by integrate): `v@force_acc` (plain float3; writers all target their own point, no atomic needed).
-- Vigor state: `i@split_depth` (bifurcation count; seed=0, increments on lateral spawn only), `f@lateral_pressure` (interior pull accumulator, reset on lateral spawn), `v@last_att_force` (direction of last accumulated pull, used to orient lateral child).
+- Vigor state: `i@split_depth` (bifurcation count; seed=0, increments on lateral spawn only), `f@lateral_pressure` (interior pull accumulator, reset on lateral spawn), `v@last_att_force` (direction of last accumulated pull, used as fallback orientation when both `phyllo_enable` and `leonardo_enable` are off).
+- Phyllotaxis / cap state: `i@lateral_count` (per-node counter of laterals spawned from this node; gated by `max_laterals_per_node`), `i@phyllo_index` (azimuth rotation counter; inherits + increments on tip-extension, resets on lateral spawn).
+- Apical dominance: `i@dominance_acc` (int fixed-point accumulator; children atomic_add their decayed dominance into parent's slot each frame; reset by finalize), `f@dominance` (post-finalize float, consumed by topology threshold).
 - Self-collide state: `i@parent_id` (ptnum of parent; rebuilt each frame by resolve_parent_id from parent_stable_id; seed=-1), `f@branch_radius` (per-node radius; seed=`base_radius`, mainline inherits unchanged, lateral multiplies by `taper_decay` — then overwritten every frame on interior nodes by Murray's finalize).
 - Stable-id state: `i@stable_id` (monotonic never-reused id, seed=0, children spawn with -1 and get assigned next frame by `assign_sids`), `i@parent_stable_id` (set at spawn from parent's stable_id; -1 on seed).
 - Murray state: `i@murray_acc` (fixed-point accumulator for `Σ r_child^p × BG_MURRAY_SCALE`; reset each frame by finalize on interior nodes, always 0 on tips).
@@ -322,8 +342,14 @@ See the plan's "Force contract enforcement" guardrail for failure modes.
 | `vigor_filter_enable` | int | 1 | toggle depth-cycled grid filter in grid_count/grid_scatter |
 | `vigor_depth_cap` | int | 2 | max period exponent; depth ≥ cap → every `2^cap` frames |
 | `vigor_phase_stride` | int | 1 | phase stagger; frame offset = `split_depth × this` |
-| `vigor_base_threshold` | float | 0.5 | `lateral_pressure` required at depth 0 to sprout a lateral |
+| `lateral_base_threshold` | float | 0.5 | `lateral_pressure` required at depth 0 to sprout a lateral (was `vigor_base_threshold`) |
 | `vigor_penalty` | float | 1.0 | threshold growth per depth: `base × (1 + d × penalty)` |
+| `max_laterals_per_node` | int | 4 | per-node cap on `lateral_count`; saturated nodes stop spawning regardless of pressure |
+| `phyllo_enable` | int | 0 | golden-angle azimuth rotation on lateral spawn direction |
+| `phyllo_angle` | float | 137.5 | azimuth rotation per successive lateral on same axis |
+| `leonardo_enable` | int | 0 | Leonardo pitch: `cos(θ) = (r_lat / r_parent)²` overrides `lateral_pitch` |
+| `lateral_pitch` | float | 0.0 | pitch lerp when Leonardo off: 0 = perpendicular, 1 = parallel to parent |
+| `lateral_init_speed` | float | 0.01 | initial speed magnitude of lateral child |
 | `base_radius` | float | 0.05 | seed `branch_radius`; must be ≤ `perception_radius` (ideally ≤ `0.5 × perception_radius`) |
 | `taper_decay` | float | 1.0 | per-bifurcation radius multiplier on lateral spawn (was 0.8 pre-Murray; set <1 to start laterals thinner and let Murray amplify) |
 | `self_collide_strength` | float | 1.0 | scales the self-collide force |
@@ -331,7 +357,13 @@ See the plan's "Force contract enforcement" guardrail for failure modes.
 | `ancestor_hops` | int | 4 | bidirectional `parent_id` walk depth for ancestor exclusion |
 | `murray_enable` | int | 1 | Switch-gate for `murray_propagate` + `murray_finalize` |
 | `murray_exponent` | float | 2.0 | Murray's p: 2=da Vinci / pipe model (cross-section conservation), 3=Murray (hydrodynamic optimum) |
-| `allometric_enable` | int | 1 | Switch-gate for `allometric_cull` |
+| `allometric_enable` | int | 1 | in-kernel gate for allometric length limit inside `integrate` (zeroes tip velocity past `L_max`) |
 | `allometric_k` | float | ~2.0 | scene-scaled; L_max = k × r^exp. Rough start: `step_size × 100 / base_radius^exp` |
-| `allometric_exponent` | float | 0.6667 | McMahon canonical; lower = more aggressive thin-branch death |
+| `allometric_exponent` | float | 0.6667 | McMahon canonical; lower = more aggressive thin-branch stop |
+| `reaction_wood_enable` | int | 0 | gravity-biased Murray contribution in `murray_propagate` |
+| `reaction_k` | float | 0.3 | strength of reaction-wood bias; `mult = 1 + k × max(0, -dot(axis, up))` |
+| `dominance_enable` | int | 1 | Switch-gate for `dominance_step` + `dominance_finalize` |
+| `dominance_strength` | float | 1.0 | per-frame tip emission of dominance signal |
+| `dominance_decay` | float | 0.7 | per-hop attenuation as signal walks toward root |
+| `dominance_k` | float | 1.0 | topology consumer multiplier; scales threshold bump from dominance |
 | `vigor_enable` / `self_collide_enable` / `surface_enable` / `density_enable` / `photo_enable` | int | per-feature | Switch-gates for optional subsystems (bypass node when 0) |

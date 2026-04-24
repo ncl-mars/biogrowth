@@ -14,6 +14,8 @@
 #bind parm vigor_depth_cap    int val=2
 #bind parm vigor_phase_stride int val=1
 
+#bind point  lateral_count         int read
+#bind parm   max_laterals_per_node int val=4
 
 @KERNEL
 {
@@ -21,8 +23,14 @@
     if (@is_tree_node < 0.5) return;
 
     int tick = (int)(@Time / @TimeInc + 0.5f);
-    if (@vigor_filter_enable && @is_tip < 0.5
-        && !bg_grid_eligible(@split_depth, tick, @vigor_depth_cap, @vigor_phase_stride)) return;
+
+    if (@is_tip < 0.5) {
+        if (@lateral_count >= @max_laterals_per_node) return;
+        if (@vigor_filter_enable > 0.5) {
+            if (!bg_grid_eligible(@split_depth, tick, @vigor_depth_cap, @vigor_phase_stride)) return;
+        }
+    }
+
 
 
 
