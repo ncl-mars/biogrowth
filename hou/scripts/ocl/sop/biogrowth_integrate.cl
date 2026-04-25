@@ -69,9 +69,6 @@
 
 @KERNEL
 {
-    // ----- filter -----
-    if (@is_tree_node < 0.5) return;
-
     // ----- light credit (all tree_nodes) -----
     // Accumulate irradiance intake with slow decay. Updates every frame,
     // independent of tip/interior role. Consumed as a mortality gate in
@@ -174,7 +171,8 @@
         @arc_since_spawn.set(arc);
         @arc_total_since_lateral.set(@arc_total_since_lateral + dP_len);
 
-        @att_ix.set(0); @att_iy.set(0); @att_iz.set(0); @att_count.set(0);
+        @att_ix.set(0); @att_iy.set(0); @att_iz.set(0); 
+        @att_count.set(0);
         @force_acc.set(0.0f);
     }
 

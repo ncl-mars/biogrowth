@@ -40,7 +40,6 @@
 
 @KERNEL
 {
-    if (@is_tree_node < 0.5) return;
     if (@is_tip       < 0.5) return;
     if (!@light_dir.bound)    return;
 

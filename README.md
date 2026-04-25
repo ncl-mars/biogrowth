@@ -60,24 +60,33 @@ Outside solver:
 
 Inside solver (per frame):
   merge_new_attractors
-    → [resolve sid chain]                                       (rebuild parent_id from parent_stable_id)
     → grid_bounds → grid_count → prefix_sum → grid_scatter      (uniform grid rebuild)
     → attract                                                   (attractors pick a tree-node)
-    → [surface / density / photo / self_collide contributors]   (soft force plugins)
-    → integrate                                                 (tips step; fused avoid + collision + vigor + allometric)
-    → murray_propagate → murray_finalize                        (radius propagation; reaction-wood optional)
-    → dominance_step  → dominance_finalize                      (apical dominance signal)
-    → cull                                                      (kill attractors near tree-nodes)
-    → topology                                                  (spawn children / laterals; reads this-frame radii + dominance)
-    → del_unactive1 → blast_unactive → del_grid_attr
+    ┌── SPLIT (tree-only ∥ attractor-only) ─────────────────────┐
+    │  [tree-only stream]                                        │
+    │   → surface / density / photo / self_collide              │
+    │   → integrate                  (fused avoid + collision   │
+    │                                 + vigor + allometric +    │
+    │                                 branch autonomy)          │
+    │   → murray_propagate → murray_finalize                    │
+    │   → dominance_step  → dominance_finalize                  │
+    │   → topology                   (appends children at end   │
+    │                                 of tree-stream ptnums)    │
+    │  [attractor-only stream]                                   │
+    │   → cull                       (cross-input bind to       │
+    │                                 tree-stream P)            │
+    │   → blast_unactive             (group: active==0 &&       │
+    │                                 is_attractor==1)          │
+    └── MERGE (tree first, attractors second) ──────────────────┘
+    → del_grid_attr
 ```
 
 See [doc/network.md](doc/network.md) for the full node-by-node breakdown, attribute schema, and force-contract rules.
 
 ## Status
 
-- **Branch `develop`** — physics refactor, VDB contributors (avoid / collision / surface / density / photo), vigor, self-collide, Murray + stable-id refactor, sweep meshing, allometric, phyllotaxis + per-node lateral cap + Leonardo pitch, reaction wood, and apical dominance all landed. Runs 600k+ points at interactive rates.
-- **Next candidates** — branch autonomy (light-debt self-pruning, depends on photo VDB bus), damage accumulator (event bus composing with dominance + Murray + cull for reiteration / dieback), `arc_total_since_seed` for length-based tuning curves. See [doc/todo.md](doc/todo.md) and [doc/biological-rules.md](doc/biological-rules.md).
+- **Branch `develop`** — physics, VDB contributors (avoid / collision / surface / density / photo), vigor, self-collide, Murray, sweep meshing, allometric, phyllotaxis + per-node lateral cap + Leonardo pitch, reaction wood, apical dominance, branch autonomy all landed. **Split-streams refactor (2026-04-25)** removed the entire stable-id machinery and unlocked 800k tree_nodes per frame in ~1 second.
+- **Next candidates** — damage accumulator (event bus composing with dominance + Murray + cull for reiteration / dieback), `arc_total_since_seed` for length-based tuning curves. See [doc/todo.md](doc/todo.md) and [doc/biological-rules.md](doc/biological-rules.md).
 
 ## Requirements
 

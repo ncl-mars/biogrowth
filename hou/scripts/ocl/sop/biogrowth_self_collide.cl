@@ -32,7 +32,6 @@
 
 @KERNEL 
 {
-    if (@is_tree_node < 0.5) return;
     if (@is_tip       < 0.5) return;
 
     int me = get_global_id(0);

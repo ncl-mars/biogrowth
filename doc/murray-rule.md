@@ -154,18 +154,11 @@ While bringing up Stage 1, Murray produced wildly unstable `branch_radius` value
 
 This bug was latent in `self_collide` too — its bidirectional ancestor walk uses `parent_id`. It was invisible there because (a) `self_collide_strength = 0.025` is 40× weaker than `attract_strength`, and (b) most ancestor-walk hits are against real ancestors even by accident (close ptnums tend to be local-in-tree). Murray exposed the bug because `r^p` summation is globally unforgiving.
 
-**Fix.** Add a monotonic never-reused `i@stable_id`, store `i@parent_stable_id` at spawn, rebuild `parent_id` from a scatter/gather detail array each frame. Implemented as four nodes at solver entry:
+**Original fix (2026-04-20).** Added a stable-id indirection layer: monotonic never-reused `i@stable_id`, `i@parent_stable_id` stored at spawn, `parent_id` rebuilt each frame from a scatter/gather detail array. Four nodes at solver entry (`assign_sids` / `resize_sid_lookup` / `resolve_sid_scatter` / `resolve_parent_id`). Worked correctly but became the dominant cost as scenes grew.
 
-1. `assign_sids` (serial detail wrangle) — hand fresh ids to `stable_id == -1` points, using `i@next_stable_id` detail counter.
-2. `resize_sid_lookup` (detail wrangle) — grow `i[]@sid_to_ptnum` as needed.
-3. `resolve_sid_scatter` (OCL) — `sid_to_ptnum[@stable_id] = @elemnum`.
-4. `resolve_parent_id` (OCL) — `@parent_id = sid_to_ptnum[@parent_stable_id]`.
+**Replaced 2026-04-25 by the split-streams refactor.** Tree_nodes and attractors run on separate streams inside the solver; topology only appends children to the tree-only stream; tree-first re-merge preserves tree_node ptnums forever. `parent_id = @ptnum` set at spawn is now permanently valid — no resolve chain needed. Stable-id attributes deleted. See `doc/performance.md` and `doc/network.md` for the new pipeline.
 
-Runs at solver entry so **every** downstream consumer — self_collide, murray, any future parent-walking kernel — sees fresh ptnums. Topology's intra-frame `parent_id = @ptnum` write remains valid because blast is last in the frame.
-
-Why serial assign: `setdetailattrib(..., 1, "add")` returns a geohandle (0 on success), not the post-add value — there's no parallel-safe atomic-increment-and-return-old pattern in detail wrangles. Serial iteration is fast enough (one detail wrangle per frame, n=npoints) and race-free.
-
-**Verification.** AttribPromote Max over `bad_parent` → 0 across all frames. Visual: trunk thickness stable and proportional to descendant count, as expected from Murray.
+**Verification before refactor.** AttribPromote Max over `bad_parent` → 0 across all frames. Trunk thickness stable and proportional to descendant count, as expected from Murray. After the refactor: same correctness, no resolve cost.
 
 ## Future cleanup
 

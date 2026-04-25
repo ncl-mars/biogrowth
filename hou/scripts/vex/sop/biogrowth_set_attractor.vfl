@@ -21,8 +21,12 @@ f@branch_radius = 0;
 
 i@is_lateral_start = 0;
 
-// murray,
+// murray, 
 i@murray_acc = 0;
 
 // allometric
 f@arc_total_since_lateral = 0;
+
+// phyllotaxis (defensive)
+i@lateral_count = 0;
+i@phyllo_index = 0;

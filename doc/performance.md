@@ -63,6 +63,28 @@ Priority order to investigate when A/B exposes a bottleneck:
 
 ## Landed optimizations
 
+### Split-streams refactor — entire stable-id chain deleted (2026-04-25)
+
+After landing the `resize_sid_lookup` preallocation, the new top of the profile was the rest of the sid chain (`resolve_sid_scatter`, `assign_sids`, `resolve_parent_id`) plus `cull`. We were planning targeted optimizations (skip attractors in scatter, migrate `assign_sids` to OCL) when the better answer surfaced: separate the streams entirely so the sid chain becomes unnecessary.
+
+**Insight.** The whole stable_id machinery existed to keep `parent_id` valid across `blast_unactive` deleting attractors and shifting tree_node ptnums. If tree_nodes never share a stream with attractors during topology / never get deleted, their ptnums never shift, and `parent_id` stored as a raw ptnum at spawn stays valid forever.
+
+**Refactor.** Inside the solver, after `attract`, split into tree-only stream + attractor-only stream. All tree-only kernels (surface, density, photo, self_collide, integrate, murray, dominance, topology) run on the tree stream. Cull + blast_unactive run on the attractor stream. Re-merge tree-first at the end. Topology appends children at the end of the tree-only ptnum range, preserved through the merge.
+
+**Deleted entirely:**
+- Nodes: `assign_sids`, `resize_sid_lookup`, `resolve_sid_scatter`, `resolve_parent_id`.
+- Setup: `set_stable_counter` `next_stable_id` init + `sid_to_ptnum` preallocation.
+- Attributes: `i@stable_id`, `i@parent_stable_id`, `i[]@sid_to_ptnum` detail, `i@next_stable_id` detail counter.
+
+**Modified:**
+- `cull` runs on attractor-only stream; reads tree positions via cross-input bind `#bind point tree_P name=P float3 read input=1` and `vload3(node_idx, @tree_P.data)`.
+- `blast_unactive` group guarded `active==0 && is_attractor==1` — invariant enforcement: no tree_node ever gets deleted.
+- Topology comment block locks the no-delete-no-reorder invariant.
+
+**Impact.** 800k tree_nodes simulating in ~1 second per frame at frame 240 (was multi-second pre-refactor). The entire sid chain timing budget — previously the dominant fraction of frame time — is now zero. Net architectural simplification: smaller schema, shorter pipeline, fewer kernels, no per-frame ptnum-rebuild cost.
+
+**Supersedes the planned `assign_sids` → OCL migration** documented in earlier "Known hotspots". That plan is now obsolete (the kernel doesn't exist).
+
 ### `resize_sid_lookup` — deleted (preallocation outside solver)
 
 **Symptom:** node dominated the profiler at >250 tree_nodes, scaling weirdly with total point count (tree + attractors). Arithmetic was trivial (one `len()` + conditional `resize()`) — cost was in VEX-wrangle-touches-detail-array machinery.
@@ -95,40 +117,9 @@ Dominant cost once scene grows past ~250 tree_nodes. The arithmetic is trivial (
 
 Fallback if preallocation is too rigid: migrate the wrangle to an OCL detail-write kernel (`#bind detail &sid_to_ptnum int[]`). Bypasses VEX-wrangle overhead, keeps dynamic sizing.
 
-### Stable-id management (`resolve_sid_scatter` + `assign_sids`)
+### Stable-id management — superseded by split-streams refactor
 
-After the `resize_sid_lookup` preallocation fix, these two became the top of the list (~4s each in the large scene). Both run over every point in the merged stream — mostly attractors in scenes with heavy attractor density. Attractors get stable_ids assigned and scattered into `sid_to_ptnum` even though nothing ever looks them up (no kernel walks attractor parent chains).
-
-**Fix 1 — `resolve_sid_scatter`: skip attractors.**
-One-line guard in the kernel:
-```cl
-if (@is_attractor > 0.5 || @stable_id < 0) return;
-```
-In a 500k-attractor / 5k-tree_node scene, cuts the scatter's per-frame work by ~100×.
-
-**Fix 2 — `assign_sids`: migrate to OCL with atomic_inc.**
-The serial detail wrangle was required because VEX lacks an atomic-increment-and-return inside detail wrangles. OCL has `atomic_inc` which returns the pre-increment value:
-
-```cl
-#bind point   is_attractor     int   read
-#bind point   &stable_id       int
-#bind detail  &next_stable_id  int
-
-@KERNEL
-{
-    if (@is_attractor > 0.5 || @stable_id >= 0) return;
-    __global int* counter = (__global int*)@next_stable_id.data;
-    @stable_id.set(atomic_inc(counter));
-}
-```
-Becomes parallel, no serial point-by-point walk. Should drop `assign_sids` out of the top hotspots entirely.
-
-**Prerequisite:** confirm attractors don't need stable_ids. If `set_attractor` currently seeds them with `stable_id = -1` (so the old wrangle picks them up), change to a non-negative sentinel ignored by the new guards, or leave `-1` and let both kernels guard on `is_attractor`.
-
-**Staging:**
-1. Add `is_attractor` guard to `resolve_sid_scatter` — one-line change, measure.
-2. Write new `biogrowth_assign_sids.cl` OCL kernel, replace the VEX wrangle in the solver — measure.
-3. Re-profile; the next bottleneck is probably `cull` (currently 3.4s, linear in attractor count).
+(See "Landed optimizations" above. The whole sid chain is gone — these targeted optimizations are no longer needed.)
 
 ## Expected quick wins
 

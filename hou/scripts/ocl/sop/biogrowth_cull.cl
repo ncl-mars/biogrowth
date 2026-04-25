@@ -4,6 +4,9 @@
 #bind point  is_attractor int    read
 #bind point &active       int
 
+#bind point tree_P name=P float3 read input=1    // tree-stream P as a separate bind
+
+
 #bind detail cell_count int[] read
 #bind detail cell_start int[] read
 #bind detail sorted_idx int[] read
@@ -13,10 +16,9 @@
 
 #bind parm kill_radius float val=0.05
 
-
 @KERNEL
 {
-    if (@is_attractor < 0.5) return;
+    // if (@is_attractor < 0.5) return;
     if (@active       < 0.5) return;
 
     float3 apos   = @P;
@@ -27,7 +29,10 @@
     __global const int*   counts = (const __global int*)  @cell_count.data;
     __global const int*   starts = (const __global int*)  @cell_start.data;
     __global const int*   sorted = (const __global int*)  @sorted_idx.data;
-    __global const float* all_P  = (const __global float*)@P.data;
+
+
+    __global const float* all_P  = (const __global float*)@tree_P.data;
+    // __global const float* all_P  = (const __global float*)@P.data;
 
     for (int dz = -1; dz <= 1; dz++)
     for (int dy = -1; dy <= 1; dy++)
@@ -48,3 +53,4 @@
         }
     }
 }
+
