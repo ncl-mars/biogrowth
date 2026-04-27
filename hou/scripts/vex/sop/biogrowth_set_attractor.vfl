@@ -30,3 +30,6 @@ f@arc_total_since_lateral = 0;
 // phyllotaxis (defensive)
 i@lateral_count = 0;
 i@phyllo_index = 0;
+
+// damage system
+f@damage = 0;

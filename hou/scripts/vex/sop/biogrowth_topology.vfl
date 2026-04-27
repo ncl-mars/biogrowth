@@ -44,6 +44,8 @@ if (i@is_tip == 1 && f@arc_since_spawn >= chf("step_size"))
     //apical dominance
     setpointattrib(0, "dominance_acc", child, 0);
     setpointattrib(0, "dominance",     child, 0.0);
+    // damage
+    setpointattrib(0, "damage", child, f@damage);
 
     int prim = addprim(0, "polyline");
     addvertex(0, prim, @ptnum);
@@ -149,6 +151,8 @@ if (i@is_tip == 0 && i@att_count > 0 && i@lateral_count < chi("max_laterals_per_
         //apical dominance
         setpointattrib(0, "dominance_acc", child, 0);
         setpointattrib(0, "dominance",     child, 0.0);
+        // damage
+        setpointattrib(0, "damage", child, f@damage);
 
 
         int prim = addprim(0, "polyline");

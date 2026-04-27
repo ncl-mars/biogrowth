@@ -11,7 +11,6 @@
 
 @KERNEL
 {
-    if (@is_tree_node < 0.5) return;
     if (@parent_id    <  0 ) return;
 
     float v = (@is_tip > 0.5) ? @dominance_strength

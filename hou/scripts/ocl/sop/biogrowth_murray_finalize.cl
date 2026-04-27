@@ -19,7 +19,6 @@
 
 @KERNEL
 {
-    if (@is_tree_node < 0.5) return;
     if (@is_tip       > 0.5) return;   // tips keep their spawn-time radius
 
     float acc = (float)@murray_acc / BG_MURRAY_SCALE;

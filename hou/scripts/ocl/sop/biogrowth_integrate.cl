@@ -19,7 +19,6 @@
 // ---------------------------------------------------------------------------
 
 #bind point  &P                 float3
-#bind point   is_tree_node      int    read
 #bind point   is_tip            int    read
 #bind point  &velocity          float3
 #bind point  &arc_since_spawn   float
@@ -66,6 +65,10 @@
 #bind parm light_credit_intake_gain  float val=1.0
 #bind parm light_credit_curve        float val=2.0
 
+#bind point  damage              float read
+#bind parm   damage_enable       int   val=0
+#bind parm   damage_intake_drain float val=1.0
+
 
 @KERNEL
 {
@@ -75,9 +78,10 @@
     // the tip branch below. No-op if irradiance VDB unwired.
     if (@branch_autonomy_enable > 0.5 && @irradiance.bound) {
         float intake = @irradiance.worldSample(@P) * @light_credit_intake_gain;
+        float drain  = @damage * @damage_intake_drain * (float)(@damage_enable > 0);
         float c = @light_credit;
-        c += intake * @TimeInc;
-        c *= max(1.0f - @light_credit_decay * @TimeInc,0.0f);
+        c += (intake - drain) * @TimeInc;
+        c *= (1.0f - @light_credit_decay * @TimeInc);
         @light_credit.set(c);
     }
 
@@ -135,6 +139,9 @@
             float gf    = pow(ratio, @light_credit_curve);
             v *= gf;
         }
+
+        // Damage growth-factor (independent of allometric)
+        v *= max(1.0f - @damage * (float)(@damage_enable > 0), 0.0f);
 
 
         float3 dP     = v * dt;
