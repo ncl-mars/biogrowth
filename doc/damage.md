@@ -6,6 +6,23 @@ Per-node `f@damage ∈ [0, 1]` written by **event sources** and consumed by **ex
 
 - `f@damage` — float in `[0, 1]`, clamped. `0` = healthy, `1` = fully damaged. Seeded `0` on seed and on every topology spawn path.
 
+## One-off scripted breakage
+
+For "snap *this specific* tree_node at *this specific* frame", don't add a dedicated solver node — paste a small VEX wrangle into the solver on the tree-only stream (between split and consumers). Tree_node ptnums are stable post-split-streams so direct ptnum references work as authoring keys:
+
+```vex
+// Snap node 42 at frame 80
+if (@Frame == 80 && @ptnum == 42) {
+    @damage = clamp(@damage + 1.0, 0.0, 1.0);
+}
+
+// Multiple events in one wrangle
+if (@Frame == 80 && @ptnum == 42) @damage = clamp(@damage + 1.0, 0, 1);
+if (@Frame == 95 && @ptnum == 17) @damage = clamp(@damage + 0.5, 0, 1);
+```
+
+Authoring concern, not an architectural one. The damage bus exposes the attribute; how individual events get authored is per-scene art direction. For systematic / field-driven damage (pyro, designer-painted zones), use the `damage_field` kernel below.
+
 ## Event sources (writers)
 
 Sources accumulate into `@damage`; clamp at the end of each writer. Multiple sources compose additively (clamped).

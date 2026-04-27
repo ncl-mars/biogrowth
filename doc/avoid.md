@@ -18,6 +18,16 @@ What remains is just **one kernel dispatch** (~10–50µs) per frame to gain a u
 
 **Collision (stage 4)** stays. It modifies position and velocity post-integration — not a force, a position correction. Doesn't fit the force-contributor pattern. Tightly coupled to the Euler step (modifies `P_new` and `v` in registers). Fusion still earns its keep here.
 
+## Conceptual change: separate VDB
+
+Avoid is decoupled from collision entirely. New dedicated VDB:
+
+- **`avoid_sdf`** (float, constraints bus / Input 2): the soft-repulsion field consumed by this contributor. Authored independently — typically low-res, wide-band, encoding "where the tree should be steered away from".
+- **`avoid_weight`** (float, constraints bus, optional): per-region scalar weighting, same pattern as before.
+- **`collision_sdf`** stays on its own (collision bus / Input 3) for integrate's hard snap-out only. The two no longer share a VDB.
+
+Why split: avoid is steering, collision is precision. Different resolutions, different authoring intents. Sharing one VDB was an artifact of the fusion; un-fused, they don't need to share. Authoring may use the same source mesh and bake both at different settings, or use entirely different fields (e.g. designer "no-grow" sketches feeding `avoid_sdf` only).
+
 ## Kernel
 
 `hou/scripts/ocl/sop/biogrowth_vdb_avoid.cl`:
@@ -31,7 +41,7 @@ What remains is just **one kernel dispatch** (~10–50µs) per frame to gain a u
 #bind point  velocity      float3 read
 #bind point  &force_acc    float3
 
-#bind vdb    collision_sdf float input=1 read optional
+#bind vdb    avoid_sdf     float input=1 read
 #bind vdb    avoid_weight  float input=1 read optional
 
 #bind parm   avoid_strength float val=1.0
@@ -41,14 +51,13 @@ What remains is just **one kernel dispatch** (~10–50µs) per frame to gain a u
 {
     if (@is_tree_node < 0.5) return;
     if (@is_tip       < 0.5) return;
-    if (!@collision_sdf.bound) return;
 
-    float sdf = @collision_sdf.worldSample(@P);
-    if (sdf >= @avoid_range) return;
+    float sdf = @avoid_sdf.worldSample(@P);
+    if (sdf >= @avoid_range) return;                 // field-content gates
 
-    float3 n  = bg_safe_normalize(@collision_sdf.worldGradient(@P));
+    float3 n  = bg_safe_normalize(@avoid_sdf.worldGradient(@P));
     float  vn = dot(@velocity, n);
-    if (vn >= 0.0f) return;                          // not moving into wall
+    if (vn >= 0.0f) return;                          // not moving into the field
 
     float3 r       = @velocity - 2.0f * vn * n;
     float3 dir     = bg_safe_normalize(r);
@@ -58,6 +67,16 @@ What remains is just **one kernel dispatch** (~10–50µs) per frame to gain a u
     @force_acc.set(@force_acc + dir * (@avoid_strength * falloff * wsample));
 }
 ```
+
+`avoid_sdf` is bound non-optional: the authoring contract requires it whenever this contributor is enabled (Switch-SOP `avoid_enable` is the bypass for "no avoid this scene"). `avoid_weight` stays optional with default 1.0.
+
+## Authoring
+
+Two separate VDBs upstream:
+- `avoid_sdf` baked into the constraints bus (alongside `surface_sdf` / `density` / `photo` / `irradiance`). Typically a low-res / wide-band SDF derived from collision geometry — or a different "no-grow" field if you want the steering to differ from physical collision.
+- `collision_sdf` baked into the collision bus (high-res, narrow-band, sharp).
+
+Migration: scenes currently authoring only `collision_sdf` need to also bake an `avoid_sdf` (can start as a copy of `collision_sdf` for backward-compat, then diverge if needed).
 
 ## Position in pipeline
 

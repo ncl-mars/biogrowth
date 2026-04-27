@@ -18,7 +18,7 @@
 
 ## Later: avoid as separate soft contributor
 
-Extract `avoid` from `integrate`'s stage 2 into its own OCL SOP among the other VDB soft contributors (`surface` / `density` / `photo` / `self_collide`). The 2026-04-19 fusion was justified by costs that no longer apply — `acc_*` int atomics are gone (replaced by plain `force_acc` writes), and the split-streams refactor removed the `is_tree_node` filter cost from tree-only kernels. Net: one extra kernel dispatch (~10–50µs) for a uniform contributor contract + Switch-SOP toggle + smaller integrate. **Collision stays fused** — it's a position correction, not a force; tightly coupled to the Euler step. Plan in [avoid.md](avoid.md).
+Extract `avoid` from `integrate`'s stage 2 into its own OCL SOP among the other VDB soft contributors (`surface` / `density` / `photo` / `self_collide`), reading from a **dedicated `avoid_sdf` VDB on the constraints bus** (decoupled from `collision_sdf` which stays on the collision bus for snap-out only). Avoid is steering, collision is precision — different resolutions, different intents, different authoring contracts. The 2026-04-19 fusion was justified by costs that no longer apply (`acc_*` int atomics replaced by `force_acc`; split-streams removed `is_tree_node` filter cost). Net: one extra kernel dispatch + a separate VDB to author, in exchange for a uniform contributor contract, Switch-SOP toggle, smaller integrate, and conceptual clarity. **Collision stays fused** — it's a position correction, not a force; tightly coupled to the Euler step. Plan in [avoid.md](avoid.md).
 
 ## Later: arc_total_since_seed attribute
 
