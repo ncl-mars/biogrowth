@@ -20,22 +20,17 @@ Only **tips** move under physics — interior geometry can never drift, so polyl
 
 ```
 doc/                           Project documentation
-  biogrowth-plan.md            Physics refactor plan (landed 2026-04-18)
-  network.md                   Live SOP network + pipeline (canonical)
+  network.md                   Pipeline + schema + biological rules (canonical, single-source)
+  todo.md                      Chronological landing log + pending plans
+  performance.md               Perf audit + landed optimizations
+  optimization.md              Retired optimization patterns + revival recipes
+  biogrowth-plan.md            Physics refactor plan (landed 2026-04-18, historical)
   physics.md                   Integrator survey (semi-implicit Euler decision)
-  vdb-constraints.md           VDB force-contributor chain (landed Stages 1–4)
-  vigor.md                     Depth-cycled grid filter + lateral pressure
-  self-collide.md              27-cell tip repulsion with ancestor walk
-  murray-rule.md               Tips-root radius propagation (r_parent^p = Σ r_child^p)
-  sweep-meshing.md             Per-frame tube meshing outside the solver
-  allometric.md                McMahon length limit (L_max = k × r^exp)
-  reaction-wood.md             Gravity-biased Murray thickening
-  apical-dominance.md          Auxin-like suppression, topology threshold consumer
-  biological-rules.md          Candidate rules inventory + rankings
+  biological-rules.md          Forward-looking candidate rules inventory
   acc-int-atomic-revival.md    Cross-point int fixed-point accumulator recipe
-  optimization.md              Retired optimizations (grid_dirty, stall_frames, …)
-  todo.md                      Short-term tasks + landed log
-  existing_houdini_tools.md    Notes on native Houdini nodes we could leverage
+  avoid.md                     Pending plan: extract avoid from integrate
+  existing_houdini_tools.md    Notes on native Houdini nodes
+  archive/                     Per-rule plan docs (historical, content folded into network.md)
 
 hou/
   biogrowth_V2.hiplc           Current scene
