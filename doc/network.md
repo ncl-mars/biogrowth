@@ -2,7 +2,7 @@
 
 **Status:** documents the **post-physics-refactor** target state (see [biogrowth-plan.md](./biogrowth-plan.md)). Live code still reflects the pre-refactor direct-step model until Stage 1 ships. Re-verify node names/prefixes against AppData\Temp after each checkpoint.
 
-Last updated: 2026-04-27. Post-damage event-bus landing (`feature/damage`): `f@damage` schema seeded + inherited at every spawn; `damage_field` (VDB-driven event source) + `damage_propagate` (parent → child max-with-decay) kernels on the tree-only stream; one-line consumer modulators in `dominance_step`, `murray_propagate`, and `integrate` (tip growth-factor + light-credit drain). Synthetic per-rule documentation consolidated into the new "Biological rules" section below; per-feature plan docs archived in `doc/archive/`. Earlier landings: split-streams refactor 2026-04-25 (entire stable-id machinery deleted, `parent_id` permanently valid raw ptnum, ~1s/frame at 800k tree_nodes); apical-dominance + branch-autonomy 2026-04-23/24; phyllotaxis + Leonardo + reaction-wood + per-node lateral cap 2026-04-23/24; allometric + Switch-toggle pattern 2026-04-22.
+Last updated: 2026-04-29. Post avoid-extraction refactor (`refactor/avoid-extraction`): `avoid` lifted out of `integrate`'s stage 2 into its own `biogrowth_vdb_avoid.cl` OCL contributor, reading a dedicated `avoid_sdf` VDB on the constraints bus (decoupled from `collision_sdf` which stays on the collision bus for hard snap-out only). Switch-gated `avoid_enable`. Collision stays fused inside integrate (it's a position resolver, not a force, and tightly coupled to the Euler step). Earlier (2026-04-27): post-damage event-bus landing (`feature/damage`): `f@damage` schema seeded + inherited at every spawn; `damage_field` (VDB-driven event source) + `damage_propagate` (parent → child max-with-decay) kernels on the tree-only stream; one-line consumer modulators in `dominance_step`, `murray_propagate`, and `integrate` (tip growth-factor + light-credit drain). Synthetic per-rule documentation consolidated into the new "Biological rules" section below; per-feature plan docs archived in `doc/archive/`. Earlier landings: split-streams refactor 2026-04-25 (entire stable-id machinery deleted, `parent_id` permanently valid raw ptnum, ~1s/frame at 800k tree_nodes); apical-dominance + branch-autonomy 2026-04-23/24; phyllotaxis + Leonardo + reaction-wood + per-node lateral cap 2026-04-23/24; allometric + Switch-toggle pattern 2026-04-22.
 
 ### Two-era model
 - **Growth era (this network).** SCA solver grows the tree. Only **tips** integrate under physics; interior nodes freeze on losing tip status. Polyline coherence preserved by construction.
@@ -84,11 +84,12 @@ Indexing: 0-based throughout this doc (matches Houdini's native convention — `
           │   [Switch: damage_propagate_enable]                │
           │   [Switch: damage_enable]   (master bypass)        │
           │                                                    │
-   soft contributors (each Switch-gated)                       | 
-          │   [OM: import_constraints] ← Input 2               | 
+   soft contributors (each Switch-gated)                       │ 
+          │   [OM: import_constraints] ← Input 2               │ 
           │   [OpenCL: surface]      → surface_enable          │               
           │   [OpenCL: density]      → density_enable          │
           │   [OpenCL: photo]        → photo_enable            │
+          │   [OpenCL: avoid]        → avoid_enable            │
           │   [OpenCL: self_collide] → self_collide_enable     │
           │                                                    │
           [OM: import_collision_and_irradiance] ← Input 3      │
@@ -97,7 +98,7 @@ Indexing: 0-based throughout this doc (matches Houdini's native convention — `
           │                                                    │
           [OpenCL: integrate]                                  │
           │   fused: tip physics + vigor + allometric          │
-          │   + branch autonomy + avoid + collision     [OpenCL: cull]  ← Input 1: tree-stream P  
+          │   + branch autonomy + collision             [OpenCL: cull]  ← Input 1: tree-stream P  
           │                                                               (vload3 on @tree_P.data)    
           [OpenCL: murray_propagate]                           |
           [OpenCL: murray_finalize]                            │                                          
@@ -119,7 +120,7 @@ Indexing: 0-based throughout this doc (matches Houdini's native convention — `
                       OUT
 ```
 
-Order note: `merge_new_attractors → grid_{bounds,count,scatter} → attract → split_tree_nodes → [tree: damage_* → soft contributors → integrate → murray_* → dominance_* → topology] ∥ [attractors: cull → blast_unactive] → merge_attractors → del_grid_attr`. The split happens after `attract` so the grid kernels can stay on the merged stream; cross-stream access only kicks in for `cull` (reads tree-stream `@P` via Input 1). Murray + dominance run *before* topology so it reads this-frame `branch_radius` and `dominance`. Avoid + collision + branch autonomy + allometric + vigor are all inlined inside `integrate` — the collision bus (Input 3) now also carries `irradiance` for branch autonomy via the `import_collision_and_irradiance` Object Merge. Damage event sources (`damage_field`, `damage_propagate`) sit at the *top* of the tree-only stream so propagated damage is visible to all downstream consumers (soft contributors → integrate → murray → dominance) the same frame.
+Order note: `merge_new_attractors → grid_{bounds,count,scatter} → attract → split_tree_nodes → [tree: damage_* → soft contributors → integrate → murray_* → dominance_* → topology] ∥ [attractors: cull → blast_unactive] → merge_attractors → del_grid_attr`. The split happens after `attract` so the grid kernels can stay on the merged stream; cross-stream access only kicks in for `cull` (reads tree-stream `@P` via Input 1). Murray + dominance run *before* topology so it reads this-frame `branch_radius` and `dominance`. **Avoid is now its own soft contributor** (separate kernel reading `avoid_sdf` on the constraints bus); collision + branch autonomy + allometric + vigor remain inlined inside `integrate`. The collision bus (Input 3) carries `irradiance` for branch autonomy via the `import_collision_and_irradiance` Object Merge. Damage event sources (`damage_field`, `damage_propagate`) sit at the *top* of the tree-only stream so propagated damage is visible to all downstream consumers (soft contributors → integrate → murray → dominance) the same frame.
 
 **The split-streams invariant.** Tree_node ptnums never change, ever. Topology may only **append** new children to the end of the tree-only stream. No deletes, no reorders, no upstream sorts on tree_nodes. `parent_id` set at spawn time as `@ptnum` stays valid for the lifetime of the tree. Branch autonomy + allometric both freeze velocity rather than killing — preserving this invariant. If you ever need to *delete* a tree_node, either (a) revive stable-id machinery for tree-only, or (b) cascade-delete entire subtrees in a way that preserves remaining ptnums. Don't introduce surprise deletion; the blast group is guarded `active == 0 && is_attractor == 1` precisely to enforce this.
 
@@ -130,10 +131,10 @@ Order note: `merge_new_attractors → grid_{bounds,count,scatter} → attract �
 **Four solver inputs (0-based, matches Houdini).**
 - **Input 0** — seed (one-shot, frame-1).
 - **Input 1** — streaming attractors (sim feedback path via `merge_new_attractors`).
-- **Input 2** — constraints bus (soft force VDBs; `avoid` today, future `vdb_surface` / `vdb_density` / `vdb_photo`). Read-only.
+- **Input 2** — constraints bus (soft force VDBs: `avoid_sdf`, `surface_sdf`, `density`, `photo`, plus optional `damage_field`). Read-only.
 - **Input 3** — collision bus. `collision_sdf` + `response_type` + `avoid_weight` (hard SDF resolver) **plus `irradiance` (branch autonomy)**. Imported into `integrate` via `import_collision_and_irradiance` Object Merge. Read-only.
 
-Two separate buses because the semantics differ: constraints compose freely as forces (pre-integrate `acc_*` atomic-adds); collision is authoritative and applied inline during integrate (stages 2 and 4). Keeping them on distinct inputs avoids accidentally routing a collision SDF into a soft-force node or vice versa.
+Two separate buses because the semantics differ: constraints compose freely as forces (each soft contributor writes to `force_acc`); collision is authoritative and applied inline during integrate (stage 4 only — avoid was extracted to its own contributor on the constraints bus 2026-04-29). Keeping them on distinct inputs avoids accidentally routing a collision SDF into a soft-force node or vice versa.
 
 **The buses are never combined inside the solver.** Each kernel that needs a VDB wires its own Input N to the appropriate bus's dedicated Object Merge (`import_constraints` for the soft-force bus, `import_collision` for the hard SDF bus). A kernel needing both would take two inputs — Input 1 from one OM, Input 2 from the other — not a single merged bus. Today only `integrate` consumes a VDB bus (collision, via `import_collision`); future `surface` / `density` / `photo` contributors will consume the constraints bus via `import_constraints`.
 
@@ -166,11 +167,13 @@ Attract owns the `att_*` accumulator exclusively. Writes to interior nodes are h
 
 ### VDB contributor pattern
 
-**Soft contributors (future `surface` / `density` / `photo`).** Separate OCL nodes between `attract` and `integrate`. Inputs: Input 0 = main geometry (work-item count), Input 1 = constraints bus (solver Input 2 via `import_constraints` Object Merge). Binding: `#bind vdb <name> float input=1 read` (scalar) or `float3` (vector). Sampling: `@<name>.worldSample(P)` / `@<name>.worldGradient(P)` (cnanovdb-backed). Force contract: skip non-tips → compute `normalized_dir × <name>_strength × optional_weight` → `bg_atomic_add_dir` into `acc_*`. Order commutative.
+**Soft contributors (`surface` / `density` / `photo` / `avoid` / `self_collide`).** Separate OCL nodes between the damage block and `integrate`. Inputs: Input 0 = main geometry (work-item count), Input 1 = constraints bus (solver Input 2 via `import_constraints` Object Merge). Binding: `#bind vdb <name> float input=1 read` (scalar) or `float3` (vector). Sampling: `@<name>.worldSample(P)` / `@<name>.worldGradient(P)` (cnanovdb-backed). Force contract: skip non-tips → compute force vector → write to `force_acc` (single-writer per point post-`force_acc` rename). Order commutative.
+
+**`biogrowth_vdb_avoid` (OpenCL @KERNEL) — soft SDF anticipation.** Tips-only filter. Samples `avoid_sdf` at `@P`; if `sdf < avoid_range` and the tip is moving into the field (`dot(v, n) < 0`), computes the velocity-reflection direction `normalize(v - 2·vn·n)`, scales by `avoid_strength × (1 - smoothstep(0, avoid_range, sdf)) × sample(avoid_weight)`, writes to `force_acc`. `avoid_sdf` is its own VDB on the constraints bus — distinct from `collision_sdf` on the collision bus. Authoring intent: avoid is steering (low-res, wide-band field), collision is precision (high-res, narrow-band field). Switch-SOP `avoid_enable`. Parms: `avoid_strength`, `avoid_range`.
 
 **self_collide (OpenCL @KERNEL) — tip-only self-repulsion.** Tips-only filter. 27-cell search over the same grid as attract. For each candidate: distance check first (`d2 < (r_me + r_other)²`), then bidirectional `parent_id` walk up to `ancestor_hops` levels — skip if either chain reaches the other. Force = Σ `normalize(delta) × (1 - smoothstep(0, r_sum, d))`, scaled by `self_collide_strength`, atomic-added into `force_acc`. Unit-dir contract opt-out (sum of weighted vectors; multiple near neighbours push harder than one). Per-node radius: `f@branch_radius` — on interior nodes, written by `murray_finalize` each frame as `(Σ r_child^p)^(1/p)`; on tips, keeps its spawn-time value (seed=`base_radius`; mainline inherits unchanged; lateral multiplies by `taper_decay`). `parent_id` is permanently valid post-split-streams — no per-frame resolve needed.
 
-**Wall handling (`avoid` + `collision`) is fused into `integrate`.** Both read the same `collision_sdf` and form a single "wall" subsystem; separating them cost 3× kernel dispatches and 3× full-point filter with no architectural benefit. The fused kernel's stages 2 (avoid) and 4 (collision) do the work — see the integrate section. Only the `integrate` node needs Input 1 wired to the collision bus (solver Input 3).
+**Wall handling split as of 2026-04-29.** `avoid` and `collision` no longer share a kernel. **Avoid** lives as its own soft contributor (`biogrowth_vdb_avoid`) on the constraints bus, reading a dedicated `avoid_sdf` VDB — it's a force, fits the contributor contract, writes to `force_acc`. **Collision** stays inline inside `integrate`'s stage 4 because it's a position resolver (modifies `P_new` post-step, snaps out of `collision_sdf`, conditionally rewrites `velocity` based on `response_type`), tightly coupled to the Euler step. The two subsystems now have separate authoring contracts: avoid for steering (low-res, wide-band SDF), collision for precision (high-res, narrow-band SDF).
 
 ### integrate (OpenCL @KERNEL) — fused tip physics + interior vigor
 Runs over every tree node. Two branches inside a single kernel dispatch:
@@ -189,11 +192,8 @@ Five stages per tip, all register-local on `v` / `P_new` / `a`:
 - `tropism_force = bg_safe_normalize(tropism) × tropism_strength`.
 - `a = att_force + shared_force + tropism_force`.
 
-**2. Inline `avoid` (soft SDF-anticipation).**
-Sample `sdf = collision_sdf.worldSample(P)`. If `sdf < avoid_range`:
-- `n = normalize(grad_sdf)`, `vn = dot(v, n)`.
-- If `vn < 0` (tip moving into surface): `r = v - 2·vn·n` (reflection); `dir = normalize(r)`; `falloff = 1 - smoothstep(0, avoid_range, sdf)`; `a += dir × avoid_strength × falloff × sample(avoid_weight)`.
-- Reflecting velocity (rather than the raw normal) bends motion *along* the wall on oblique approach; head-on = full reversal; grazing = near no-op.
+**2. Avoid contribution (read from `force_acc`).**
+The standalone `biogrowth_vdb_avoid` contributor (between the soft contributors and integrate) has already sampled `avoid_sdf`, computed the velocity-reflection direction, and written its force into `force_acc`. Integrate's stage 1 picks it up alongside other contributors — no separate handling required here.
 
 **3. Semi-implicit Euler.**
 ```
@@ -216,9 +216,9 @@ Sample `sdf_new = collision_sdf.worldSample(P_new)`. If `sdf_new < surface_band`
 
 **5. Writeback + reset.** Commit `P_new`, `v`, `arc`, `arc_total_since_lateral += dP_len` to point attributes. Zero `att_*`, `att_count`, `force_acc` for the next frame. Interior branch handles its own reset symmetrically.
 
-**Parms on the integrate node:** `damping`, `max_speed`, `tropism` (float3), `tropism_strength`, `avoid_strength`, `avoid_range`, `surface_band`, `friction`, `restitution`.
+**Parms on the integrate node:** `damping`, `max_speed`, `tropism` (float3), `tropism_strength`, `surface_band`, `friction`, `restitution`. (`avoid_strength` / `avoid_range` moved to the standalone `biogrowth_vdb_avoid` node.)
 
-**Why fused.** As separate `avoid` / `integrate` / `collision` nodes the chain paid 3× kernel dispatches, 3× full-point filter pass (`is_tree_node` + `is_tip`), and `avoid` wrote its force into `acc_*` via int fixed-point atomics only to be decoded one node later by `integrate`. Fused: one dispatch, one filter, `v` / `P` live in registers from stage 1 through stage 5, one SDF sample pre-step + one post-step (both unavoidable — P moves between them). External soft contributors keep the `acc_*` plugin pattern for general extensibility; only avoid+collision are hardwired because they're a single wall-handling subsystem that always moves together.
+**Why collision stays fused.** Collision is a *position resolver* (snaps `P_new` out of the surface, conditionally rewrites `velocity` based on `response_type`), not a force. It must run *after* the Euler step (needs the post-step `P_new` to test penetration), needs `v` / `P_new` register-resident across snap + response, and modifies attributes that no other contributor touches. Avoid, by contrast, is a force fitting the contributor contract — extracting it cost only one extra kernel dispatch (the `acc_*` int-atomic encode/decode round-trip that originally justified fusion was removed by the `force_acc` rename). See `doc/avoid.md` for the rationale.
 
 ### Allometric length limit (inside integrate)
 No longer a standalone cull kernel. The McMahon check (`L_max = allometric_k × branch_radius^allometric_exponent`) now runs inside `integrate`'s tip branch: when `arc_total_since_lateral > L_max`, the tip's velocity is zeroed for the frame (stops growth; the tip itself stays alive and may still receive damage / dominance / Murray contributions). Toggled by `allometric_enable` (in-kernel). Parms unchanged: `allometric_k`, `allometric_exponent`.

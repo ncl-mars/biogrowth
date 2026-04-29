@@ -28,7 +28,6 @@ doc/                           Project documentation
   physics.md                   Integrator survey (semi-implicit Euler decision)
   biological-rules.md          Forward-looking candidate rules inventory
   acc-int-atomic-revival.md    Cross-point int fixed-point accumulator recipe
-  avoid.md                     Pending plan: extract avoid from integrate
   existing_houdini_tools.md    Notes on native Houdini nodes
   archive/                     Per-rule plan docs (historical, content folded into network.md)
 
