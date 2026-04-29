@@ -33,7 +33,6 @@
 #bind point  &light_credit             float
 
 #bind vdb    collision_sdf      float  input=1 read optional
-#bind vdb    avoid_weight       float  input=1 read optional
 #bind vdb    response_type      float  input=1 read optional
 #bind vdb    irradiance         float  input=1 read optional
 
@@ -42,11 +41,8 @@
 #bind parm tropism          float3 val={0.0, -1.0, 0.0}
 #bind parm tropism_strength float  val=0.0
 
-#bind parm avoid_enable     int val=1
-#bind parm collision_enable int val=1
 
-#bind parm avoid_strength   float  val=1.0
-#bind parm avoid_range      float  val=0.1
+#bind parm collision_enable int val=1
 
 #bind parm surface_band     float  val=0.0
 #bind parm friction         float  val=0.3
@@ -97,23 +93,8 @@
         float3 tropism_force = bg_safe_normalize(@tropism) * @tropism_strength;
 
         float3 a = att_force + shared_force + tropism_force;
-
-        // ----- 2. inline avoid (soft SDF-anticipation) -----
         float3 v = @velocity;
-        if (@avoid_enable > 0.5 && @collision_sdf.bound) {
-            float sdf = @collision_sdf.worldSample(@P);
-            if (sdf < @avoid_range) {
-                float3 n  = bg_safe_normalize(@collision_sdf.worldGradient(@P));
-                float  vn = dot(v, n);
-                if (vn < 0.0f) {
-                    float3 r       = v - 2.0f * vn * n;
-                    float3 dir     = bg_safe_normalize(r);
-                    float  falloff = 1.0f - smoothstep(0.0f, @avoid_range, sdf);
-                    float  wsample = @avoid_weight.bound ? @avoid_weight.worldSample(@P) : 1.0f;
-                    a += dir * (@avoid_strength * falloff * wsample);
-                }
-            }
-        }
+
 
         // ----- 3. semi-implicit Euler -----
         float dt   = @TimeInc;
