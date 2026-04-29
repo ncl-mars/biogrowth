@@ -55,73 +55,68 @@ Indexing: 0-based throughout this doc (matches Houdini's native convention — `
 ## Inside the solver (per-frame)
 
 ```
-[Prev_Frame]     [Object Merge: attractors]   opinputpath("../", 1)
-      \                  /
-       \                /
-       [Merge: merge_new_attractors]                          (frame-1 gate or streaming)
-              |
-       [AW: grid_bounds]
-              |
-       [OpenCL: grid_count]      (filters is_tree_node)
-              |
-       [AW: prefix_sum]
-              |
-       [OpenCL: grid_scatter]    (filters is_tree_node)
-              |
-       [OpenCL: attract]         (runs over attractors, writes to tree-node att_*)
-              |
-       ┌─── [split_tree_nodes] (SPLIT on is_tree_node) ───────────────────┐
-       │                                                                   │
-[tree-only stream]                                              [attractor stream]
-       │                                                                   │
-   ┌── damage system (each stage Switch-gated) ──┐                         │
-   │   [OpenCL: damage_field]   ← OM import_constraints  Input 2           │
-   │   [Switch: damage_field_enable]                                       │
-   │   [OpenCL: damage_propagate]                                          │
-   │   [Switch: damage_propagate_enable]                                   │
-   │   [Switch: damage_enable]    (master bypass for the damage block)     │
-   └─────────────────────────────────────────────┘                         │
-       │                                                                   │
-   ┌── soft contributors (each Switch-gated) ──┐                           │
-   │   [OM: import_constraints] ← Input 2                                  │
-   │   [OpenCL: surface]   → surface_enable                                │
-   │   [OpenCL: density]   → density_enable                                │
-   │   [OpenCL: photo]     → photo_enable                                  │
-   │   [OpenCL: self_collide] → self_collide_enable                        │
-   └─────────────────────────────────────────┘                             │
-       │                                                                   │
-       [OM: import_collision_and_irradiance] ← Input 3                     │
-              |  (collision bus carries collision_sdf + avoid_weight       │
-              |   + response_type + irradiance for branch autonomy)        │
-       [OpenCL: integrate]    fused tip physics + vigor + allometric +     │
-              |               branch autonomy + avoid + collision          │
-       [OpenCL: murray_propagate]   (reaction-wood bias in-kernel)         │
-              |                                                            │
-       [OpenCL: murray_finalize]                                           │
-       [Switch: murray_enable]                                             │
-              |                                                            │
-       [OpenCL: dominance_step]                                            │
-              |                                                            │
-       [OpenCL: dominance_finalize]                                        │
-       [Switch: dominance_enable]                                          │
-              |                                                            │
-       [AW: topology]   (reads this-frame branch_radius + dominance +      │
-              |          damage; appends children to tree-only ptnums)     │
-       │                                                                   │
-       │                                              [OpenCL: cull]  ← Input 1: tree-stream P
-       │                                              (cross-input bind reads tree positions
-       │                                               via vload3 on @tree_P.data)
-       │                                                       │
-       │                                              [Group Expression: unactive_group]
-       │                                                       │  group "del" = @active==0
-       │                                                       │  && @is_attractor==1
-       │                                              [Blast: blast_unactive]
-       │                                                                   │
-       └────── [merge_attractors] (tree first, attractors second) ────────┘
-              |
-       [Attribute Delete: del_grid_attr]
-              |
-             OUT
+   [Prev_Frame]                  [Object Merge: attractors]   ← opinputpath("../", 1)
+        \                                  /
+         \                                /
+          [Merge: merge_new_attractors]                   (frame-1 gate or streaming)
+                       │
+          [AW: grid_bounds]
+                       │
+          [OpenCL: grid_count]                            (filters is_tree_node)
+                       │
+          [AW: prefix_sum]
+                       │
+          [OpenCL: grid_scatter]                          (filters is_tree_node)
+                       │
+          [OpenCL: attract]                               (runs over attractors, writes tree att_*)
+                       │
+          ┌──── [split_tree_nodes] (SPLIT on is_tree_node) ────┐
+          │                                                    │
+          ▼                                                    ▼
+  ───────────────────────────                          ──────────────────
+  [ tree-only stream ]                                  [ attractor stream ]
+  ───────────────────────────                          ──────────────────
+          │                                                    │
+   damage system (each Switch-gated)                  
+          │   [OpenCL: damage_field]   ← OM import_constraints, Input 2
+          │   [Switch: damage_field_enable]                    │
+          │   [OpenCL: damage_propagate]                       │
+          │   [Switch: damage_propagate_enable]                │
+          │   [Switch: damage_enable]   (master bypass)        │
+          │                                                    │
+   soft contributors (each Switch-gated)                       | 
+          │   [OM: import_constraints] ← Input 2               | 
+          │   [OpenCL: surface]      → surface_enable          │               
+          │   [OpenCL: density]      → density_enable          │
+          │   [OpenCL: photo]        → photo_enable            │
+          │   [OpenCL: self_collide] → self_collide_enable     │
+          │                                                    │
+          [OM: import_collision_and_irradiance] ← Input 3      │
+          │   collision_sdf + avoid_weight + response_type     │
+          │   + irradiance (branch autonomy)                   │
+          │                                                    │
+          [OpenCL: integrate]                                  │
+          │   fused: tip physics + vigor + allometric          │
+          │   + branch autonomy + avoid + collision     [OpenCL: cull]  ← Input 1: tree-stream P  
+          │                                                               (vload3 on @tree_P.data)    
+          [OpenCL: murray_propagate]                           |
+          [OpenCL: murray_finalize]                            │                                          
+          [Switch: murray_enable]                              │                                          
+          │                                      [Group Expression: unactive_group]        
+          [OpenCL: dominance_step]                     group "del" = @active==0            
+          [OpenCL: dominance_finalize]                         │
+          [Switch: dominance_enable]                           │
+          │                                                    │
+          [AW: topology]                              [Blast: blast_unactive]
+          │   reads this-frame branch_radius +                 │
+          │   dominance + damage; appends children             │
+          │   to end of tree-only ptnums                       │
+          │                                                    │
+          └──────── [merge_attractors]  ───────────────────────┘
+                       │
+          [Attribute Delete: del_grid_attr]
+                       │
+                      OUT
 ```
 
 Order note: `merge_new_attractors → grid_{bounds,count,scatter} → attract → split_tree_nodes → [tree: damage_* → soft contributors → integrate → murray_* → dominance_* → topology] ∥ [attractors: cull → blast_unactive] → merge_attractors → del_grid_attr`. The split happens after `attract` so the grid kernels can stay on the merged stream; cross-stream access only kicks in for `cull` (reads tree-stream `@P` via Input 1). Murray + dominance run *before* topology so it reads this-frame `branch_radius` and `dominance`. Avoid + collision + branch autonomy + allometric + vigor are all inlined inside `integrate` — the collision bus (Input 3) now also carries `irradiance` for branch autonomy via the `import_collision_and_irradiance` Object Merge. Damage event sources (`damage_field`, `damage_propagate`) sit at the *top* of the tree-only stream so propagated damage is visible to all downstream consumers (soft contributors → integrate → murray → dominance) the same frame.
