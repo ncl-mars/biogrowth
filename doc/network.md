@@ -2,7 +2,7 @@
 
 **Status:** documents the **post-physics-refactor** target state (see [biogrowth-plan.md](./biogrowth-plan.md)). Live code still reflects the pre-refactor direct-step model until Stage 1 ships. Re-verify node names/prefixes against AppData\Temp after each checkpoint.
 
-Last updated: 2026-04-29. Post avoid-extraction refactor (`refactor/avoid-extraction`): `avoid` lifted out of `integrate`'s stage 2 into its own `biogrowth_vdb_avoid.cl` OCL contributor, reading a dedicated `avoid_sdf` VDB on the constraints bus (decoupled from `collision_sdf` which stays on the collision bus for hard snap-out only). Switch-gated `avoid_enable`. Collision stays fused inside integrate (it's a position resolver, not a force, and tightly coupled to the Euler step). Earlier (2026-04-27): post-damage event-bus landing (`feature/damage`): `f@damage` schema seeded + inherited at every spawn; `damage_field` (VDB-driven event source) + `damage_propagate` (parent → child max-with-decay) kernels on the tree-only stream; one-line consumer modulators in `dominance_step`, `murray_propagate`, and `integrate` (tip growth-factor + light-credit drain). Synthetic per-rule documentation consolidated into the new "Biological rules" section below; per-feature plan docs archived in `doc/archive/`. Earlier landings: split-streams refactor 2026-04-25 (entire stable-id machinery deleted, `parent_id` permanently valid raw ptnum, ~1s/frame at 800k tree_nodes); apical-dominance + branch-autonomy 2026-04-23/24; phyllotaxis + Leonardo + reaction-wood + per-node lateral cap 2026-04-23/24; allometric + Switch-toggle pattern 2026-04-22.
+Last updated: 2026-04-29. Post `feature/senescence`: new `arc_total_since_seed` attribute (cumulative path length from root, accumulated in apply, inherited at every spawn, never reset) + `biogrowth_senescence.cl` velocity modifier (`v *= 1 - pow(arc/max_arc, curve)`) — first new modifier in the slot established by `refactor/velocity-modifiers` (which split `integrate` into force→v + modifier chain + apply, with collision moved into apply). Earlier same-day: `refactor/avoid-extraction` `avoid` lifted out of `integrate`'s stage 2 into its own `biogrowth_vdb_avoid.cl` OCL contributor, reading a dedicated `avoid_sdf` VDB on the constraints bus (decoupled from `collision_sdf` which stays on the collision bus for hard snap-out only). Switch-gated `avoid_enable`. Collision stays fused inside integrate (it's a position resolver, not a force, and tightly coupled to the Euler step). Earlier (2026-04-27): post-damage event-bus landing (`feature/damage`): `f@damage` schema seeded + inherited at every spawn; `damage_field` (VDB-driven event source) + `damage_propagate` (parent → child max-with-decay) kernels on the tree-only stream; one-line consumer modulators in `dominance_step`, `murray_propagate`, and `integrate` (tip growth-factor + light-credit drain). Synthetic per-rule documentation consolidated into the new "Biological rules" section below; per-feature plan docs archived in `doc/archive/`. Earlier landings: split-streams refactor 2026-04-25 (entire stable-id machinery deleted, `parent_id` permanently valid raw ptnum, ~1s/frame at 800k tree_nodes); apical-dominance + branch-autonomy 2026-04-23/24; phyllotaxis + Leonardo + reaction-wood + per-node lateral cap 2026-04-23/24; allometric + Switch-toggle pattern 2026-04-22.
 
 ### Two-era model
 - **Growth era (this network).** SCA solver grows the tree. Only **tips** integrate under physics; interior nodes freeze on losing tip status. Polyline coherence preserved by construction.
@@ -92,20 +92,33 @@ Indexing: 0-based throughout this doc (matches Houdini's native convention — `
           │   [OpenCL: avoid]        → avoid_enable            │
           │   [OpenCL: self_collide] → self_collide_enable     │
           │                                                    │
+          [OpenCL: integrate]                                  │
+          │   force sum (att + force_acc + tropism)             
+          │   → Euler + max_speed clamp → write @velocity      │
+          │   (interior branch: vigor accumulation)             
+          │                                                    │
+   velocity modifier chain (each Switch-gated)                 │
+          │   [OpenCL: allometric]      → allometric_enable    │
+          │   [OpenCL: senescence]      → senescence_enable    │
+          │   [OpenCL: branch_autonomy] → branch_autonomy_enable
+          │   [OpenCL: damage_growth]   → gated by damage_enable
+          │           ← future modifiers slot here              
+          │                                                    │
           [OM: import_collision_and_irradiance] ← Input 3      │
           │   collision_sdf + avoid_weight + response_type     │
-          │   + irradiance (branch autonomy)                   │
+          │   (irradiance is on the constraints bus, read       
+          │    by branch_autonomy directly)                    │
           │                                                    │
-          [OpenCL: integrate]                                  │
-          │   fused: tip physics + vigor + allometric          │
-          │   + branch autonomy + collision             [OpenCL: cull]  ← Input 1: tree-stream P  
-          │                                                               (vload3 on @tree_P.data)    
-          [OpenCL: murray_propagate]                           |
-          [OpenCL: murray_finalize]                            │                                          
-          [Switch: murray_enable]                              │                                          
-          │                                      [Group Expression: unactive_group]        
-          [OpenCL: dominance_step]                     group "del" = @active==0            
-          [OpenCL: dominance_finalize]                         │
+          [OpenCL: apply]                              [OpenCL: cull]  ← Input 1: tree-stream P
+          │   P_new = P + v·dt; collision snap + response;     (vload3 on @tree_P.data)
+          │   writeback @P, @velocity, @arc_*                  │
+          │                                                    │
+          [OpenCL: murray_propagate]                           │
+          [OpenCL: murray_finalize]                            │
+          [Switch: murray_enable]                              │
+          │                                      [Group Expression: unactive_group]
+          [OpenCL: dominance_step]                     group "del" = @active==0
+          [OpenCL: dominance_finalize]                         │           && @is_attractor==1
           [Switch: dominance_enable]                           │
           │                                                    │
           [AW: topology]                              [Blast: blast_unactive]
@@ -120,7 +133,7 @@ Indexing: 0-based throughout this doc (matches Houdini's native convention — `
                       OUT
 ```
 
-Order note: `merge_new_attractors → grid_{bounds,count,scatter} → attract → split_tree_nodes → [tree: damage_* → soft contributors → integrate → murray_* → dominance_* → topology] ∥ [attractors: cull → blast_unactive] → merge_attractors → del_grid_attr`. The split happens after `attract` so the grid kernels can stay on the merged stream; cross-stream access only kicks in for `cull` (reads tree-stream `@P` via Input 1). Murray + dominance run *before* topology so it reads this-frame `branch_radius` and `dominance`. **Avoid is now its own soft contributor** (separate kernel reading `avoid_sdf` on the constraints bus); collision + branch autonomy + allometric + vigor remain inlined inside `integrate`. The collision bus (Input 3) carries `irradiance` for branch autonomy via the `import_collision_and_irradiance` Object Merge. Damage event sources (`damage_field`, `damage_propagate`) sit at the *top* of the tree-only stream so propagated damage is visible to all downstream consumers (soft contributors → integrate → murray → dominance) the same frame.
+Order note: `merge_new_attractors → grid_{bounds,count,scatter} → attract → split_tree_nodes → [tree: damage_* → soft contributors → integrate → velocity-modifier chain → apply → murray_* → dominance_* → topology] ∥ [attractors: cull → blast_unactive] → merge_attractors → del_grid_attr`. The split happens after `attract` so the grid kernels can stay on the merged stream; cross-stream access only kicks in for `cull` (reads tree-stream `@P` via Input 1). **Integrate is now small** — it does pure force → velocity (Euler + clamp) plus interior vigor accumulation. **Velocity modifiers** (`allometric` → `senescence` → `branch_autonomy` → `damage_growth`) live in their own kernels in a chain between integrate and apply, each Switch-gated. **Apply** consumes velocity → P + collision + writeback; collision is the only thing left fused inside apply because it's a position resolver (post-step P_new snap + conditional v rewrite, register-resident across the snap). Avoid is its own soft contributor (`avoid_sdf` on the constraints bus, distinct from `collision_sdf`). Murray + dominance run *before* topology so it reads this-frame `branch_radius` and `dominance`. Damage event sources (`damage_field`, `damage_propagate`) sit at the top of the tree-only stream so propagated damage is visible to all downstream consumers the same frame.
 
 **The split-streams invariant.** Tree_node ptnums never change, ever. Topology may only **append** new children to the end of the tree-only stream. No deletes, no reorders, no upstream sorts on tree_nodes. `parent_id` set at spawn time as `@ptnum` stays valid for the lifetime of the tree. Branch autonomy + allometric both freeze velocity rather than killing — preserving this invariant. If you ever need to *delete* a tree_node, either (a) revive stable-id machinery for tree-only, or (b) cascade-delete entire subtrees in a way that preserves remaining ptnums. Don't introduce surprise deletion; the blast group is guarded `active == 0 && is_attractor == 1` precisely to enforce this.
 
@@ -330,6 +343,18 @@ Refactored from a standalone cull kernel to in-kernel velocity-zeroing because k
 
 Parms: `allometric_enable`, `allometric_k`, `allometric_exponent`, `allometric_curve`. Schema: `f@arc_total_since_lateral` (accumulated in integrate, reset on lateral spawn).
 
+### Senescence — per-lineage maturity
+
+Per-lineage growth arrest. Mirror of allometric's shape but uses cumulative path from seed instead of since-last-lateral, so it bounds total lineage length rather than per-segment length. Tips that have grown a long way down a long lineage slow and freeze. Composes commutatively with allometric (per-segment) and the other velocity modifiers — both fire in the modifier chain between `integrate` and `apply`.
+
+```
+ratio = clamp(arc_total_since_seed / senescence_max_arc, 0, 1)
+gf    = 1 - pow(ratio, senescence_curve)
+v *= gf
+```
+
+Tip-only filter; runs in its own OCL kernel (`biogrowth_senescence.cl`) so it can be Switch-gated independently. Parms: `senescence_enable`, `senescence_max_arc`, `senescence_curve`. Schema: `f@arc_total_since_seed` accumulated in `apply`, inherited at every spawn.
+
 ### Branch autonomy — light-debt growth scaling
 
 Per-node `f@light_credit` accumulates from a scalar `irradiance` VDB on the constraints bus, decays slowly. Tip velocity scales by `pow(light_credit / mortality, curve)` — shaded tips dim smoothly. No deletion (preserves the split-streams invariant); damage produces *freeze*, not vanish. Render-side fade is the path for visual self-pruning.
@@ -411,7 +436,9 @@ Watertight Y-junction meshing is deferred — would require a `sweep → VDB fro
 **Tree nodes:**
 - Identity: `P`, `is_tree_node=1`, `is_attractor=0`, `active=1`, `is_tip` (1=tip, 0=interior), `birth_time`.
 - Physics state (tips; zeroed on interior): `v@velocity`, `f@arc_since_spawn`.
-- Allometric state: `f@arc_total_since_lateral` — accumulated arc length since this branch's origin (most recent lateral spawn, or seed for trunk lineage). Carried forward on tip-extension; reset to 0 on lateral spawn. Consumed by integrate's allometric block.
+- Arc-length state:
+  - `f@arc_total_since_lateral` — arc since most recent lateral spawn (or seed for trunk lineage). Resets on lateral spawn, inherited on tip extension. Consumed by `allometric`.
+  - `f@arc_total_since_seed` — cumulative arc from root, never resets. Inherited on every spawn. Consumed by `senescence`.
 - Branch autonomy: `f@light_credit` — light-debt accumulator; seeded to `light_credit_grace`, inherited at every spawn. Updated each frame inside integrate from the `irradiance` VDB.
 - Damage: `f@damage` — event-bus scalar in `[0, 1]`; seeded 0, inherited at every spawn. Written by `damage_field` and `damage_propagate`; read by dominance, Murray, integrate (light-credit drain + tip growth-factor) consumers.
 - Attract accumulator (reset every frame by integrate on both tip and interior branches): `i@att_ix/iy/iz`, `i@att_count`.
@@ -480,9 +507,13 @@ See the plan's "Force contract enforcement" guardrail for failure modes.
 | `ancestor_hops` | int | 4 | bidirectional `parent_id` walk depth for ancestor exclusion |
 | `murray_enable` | int | 1 | Switch-gate for `murray_propagate` + `murray_finalize` |
 | `murray_exponent` | float | 2.0 | Murray's p: 2=da Vinci / pipe model (cross-section conservation), 3=Murray (hydrodynamic optimum) |
-| `allometric_enable` | int | 1 | in-kernel gate for allometric length limit inside `integrate` (zeroes tip velocity past `L_max`) |
+| `allometric_enable` | int | 1 | Switch-gate for the `allometric` velocity-modifier kernel |
 | `allometric_k` | float | ~2.0 | scene-scaled; L_max = k × r^exp. Rough start: `step_size × 100 / base_radius^exp` |
 | `allometric_exponent` | float | 0.6667 | McMahon canonical; lower = more aggressive thin-branch stop |
+| `allometric_curve` | float | 2.0 | sharpness of growth-factor falloff as ratio approaches 1 |
+| `senescence_enable` | int | 0 | Switch-gate for the `senescence` velocity-modifier kernel |
+| `senescence_max_arc` | float | 10.0 | scene-scaled; cumulative path-from-seed at which growth fully arrests |
+| `senescence_curve` | float | 2.0 | sharpness of growth-factor falloff |
 | `reaction_wood_enable` | int | 0 | gravity-biased Murray contribution in `murray_propagate` |
 | `reaction_k` | float | 0.3 | strength of reaction-wood bias; `mult = 1 + k × max(0, -dot(axis, up))` |
 | `dominance_enable` | int | 1 | Switch-gate for `dominance_step` + `dominance_finalize` |
