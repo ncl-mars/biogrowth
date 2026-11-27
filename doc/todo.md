@@ -20,7 +20,7 @@ Radius laws break at small world sizes. Concretely, `murray_propagate` pushes `(
 - **`biogrowth::solver`** — setup + SOP Solver + scale in/out. Four inputs = seed / attractors / constraints bus / collision bus (today's contract). Solver spare parms move to the HDA interface; HDA presets per look (vine, root, tree).
 - **`biogrowth::mesh`** — polypath → resample → blur_radius → pscale → sweep (+ option from 6).
 - **`biogrowth::heightfield`** — see 4.
-- **Public API = attribute schema + bus VDB names.** Freeze naming before 1.0 — renaming after other projects depend on it breaks them. Candidates: `velocity → v`, `branch_radius → pscale` (kills `set_pscale`), shorter accumulator names.
+- **Public API = attribute schema + bus VDB names + shading attributes** (see "Shading attributes" below). Freeze naming before 1.0 — renaming after other projects depend on it breaks them. Candidates: `velocity → v`, `branch_radius → pscale` (kills `set_pscale`), shorter accumulator names.
 - **Dev / publish split.** Develop unlocked in `hou/biogrowth.hiplc`; publish = bump HDA version + Python shelf tool that dumps every snippet to `hou/scripts/{ocl,vex}/sop/` plus a `_network.md` node graph (`parm("snippet").eval()`, `inputs()`/`outputs()`, `parmTemplateGroup()`). Replaces hand-synced tracking copies (drifted, see Housekeeping) and gives new sessions a cold-start view without the .hip.
 - **Versioning.** Breaking schema change → new type version (`::2.0`); git tag on `develop` per release.
 
@@ -49,6 +49,29 @@ Gravity sag, wind, snow load on finished polylines — never inside the growth s
 ## Decisions pending
 - **Parm units** — canonical (presets portable across projects; user only sets `base_radius` in world units) vs world units (HDA converts each unit-bearing parm). Recommended: canonical.
 - **Attribute renames** before HDA 1.0 (see 3).
+
+## Shading attributes — output contract (part of HDA 1.0, see 3)
+BioGrowth is for technical artists who shade it themselves: the solver's job is to carry the right attributes, stable over time (no swimming as the tree grows), documented as public API.
+
+Already carried, to expose / normalize: `birth_time` (age), `split_depth` (branch order), `branch_radius`, `arc_total_since_seed` (distance from root), `arc_total_since_lateral` (distance along branch), `damage`, `light_credit` (vitality), `dominance`, `is_tip`, `is_lateral_start`.
+
+Candidates to add (pick):
+- `branch_id` — per-branch id inherited on tip extension, new on lateral spawn → per-branch random variation.
+- `dist_to_tip` — arc distance to the nearest downstream tip (tips → root min pass, Murray-style) → fresh-growth gradients near the front.
+- `growth_rate` — tip speed when the node was laid down; `vitality` — product of the modifier growth factors at that moment → bark stretch / density, stress tint.
+- Arc-length UVs — `u` from `arc_total_since_seed` (world units, continuous across junctions), `v` around the tube in the mesher → textures that don't stretch or swim.
+- Normalized variants (`age01`, `depth01`, `radius01`…) computed at output, so shaders don't need scene-dependent ranges.
+- `dead` — dead-wood mask from `light_credit` (and later self-shading) → fade / thin / dead-wood look for starved branches.
+
+## Next rules (after HDA 1.0) — from [state-of-the-art.md](state-of-the-art.md)
+- **Self-shading → emergent self-pruning** (first). Today light is only authored, so it can't know where the tree's own branches are. Optional rule, multiplies authored light instead of replacing it (off = today's behaviour):
+  1. *Splat* — young nodes (where foliage would be) add occupancy into a coarse voxel grid, one atomic per node.
+  2. *Propagate* — sweep the grid along `light_dir` with attenuation + lateral spread (Pałubicki 2009 shadow pyramid as a sweep; OpenCL precedent Kohek & Strnad 2015).
+  3. *Consume* — `branch_autonomy` reads `irradiance × transmittance`: shaded interior / lower branches lose `light_credit` and stall → bare interiors, outward crowns, branches avoiding each other's shade. Optional: phototropism toward least shadow.
+
+  Starved branches **freeze**, never delete (split-streams invariant) — the "pruning" shows in shading through the dead-wood mask (see Shading attributes). Real shedding would need ptnum-preserving subtree deletion — separate work. Big value for trees / bushes / dense canopies, little for vines, none for roots.
+- **Climbing adhesion** — attach / detach on surfaces (Hädrich 2017), built on the collision-hook contact of 5.
+- **Soil resources for roots** — resource-gradient VDBs (water / nutrients, Rhizomorph 2023) through the heightfield driver of 4 onto the `density` bus.
 
 ## Later
 - Velocity modifiers for the slot between `integrate` and `apply`: wind drag, viscosity.

@@ -70,10 +70,11 @@ Tree-node point numbers never change: topology only appends, and the tree stream
 
 ```
 doc/
-  network.md      Canonical reference: pipeline, biological rules, schema, force contract, parms
-  todo.md         Roadmap and pending work
-  changelog.md    One line per landed feature
-  archive/        Original per-feature plans and retired mechanisms (historical)
+  network.md           Canonical reference: pipeline, biological rules, schema, force contract, parms
+  todo.md              Roadmap and pending work
+  changelog.md         One line per landed feature
+  state-of-the-art.md  Survey of growth tools and research vs BioGrowth (2026-11)
+  archive/             Original per-feature plans and retired mechanisms (historical)
 ```
 
 ## Repository layout
