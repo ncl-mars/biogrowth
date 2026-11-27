@@ -6,41 +6,43 @@ Pending work only. Shipped features: [changelog.md](changelog.md). Per-rule refe
 
 **No HDA for now** (decided 2026-11-27). BioGrowth stays a set of scene subnets in `hou/biogrowth.hiplc` — the master lab scene — used in other projects on this PC through the package and Import / Publish, and it evolves through that use. The HDA family comes once the interface is stable (see Later).
 
-### 1. Heightfield driver — the key constraint for roots
-Drive growth from terrain: roots / vines crawling on or under ground, terrain masks steering growth. A scene subnet now (a mode of `bg_objects` / `bg_seeds` / `bg_attractors` once the HDAs exist), whose output is the existing fields — zero kernel change:
-- `height` → SDF in a VDB band around the terrain: `sdf = (P.y − h(x,z)) / sqrt(1 + |∇h|²)` (first-order distance, no polygon conversion). Routed to `surface_sdf` (crawl), `collision_sdf` (stay above / below ground — sign flip), `avoid_sdf`.
-- Mask layers → scalar VDBs extruded vertically with a height falloff: `density`, `irradiance`, `damage_field`, `avoid_weight`, `response_type`.
-- Seeds + attractors scattered from masks (attractors in a shell above or below the surface).
-- Later, if VDB memory bites on large terrains: sample the 2D height layer natively in-kernel (`#bind volume`) — exact surface, no 3D voxelization.
+### 1. Heightfield ground (optional) — the key constraint for roots
+Native heightfield support in the solver — **optional**: with no heightfield connected nothing changes (every bind is `optional` and each kernel skips the ground code, like the VDB fields), plus a master `ground_enable` toggle. No VDB conversion: fine roots (tip radius ~0.3 mm) vs metre-scale terrain would need an enormous VDB, while the heightfield already is the exact surface — signed distance anywhere, no band limit, animated terrain for free.
+- **Helper** `bg_ground(height, P)` in `biogrowth.cl` (added — backward compatible): signed distance `(P.y − h) / sqrt(1 + |∇h|²)` (positive above ground) + ground normal, from bilinear samples of the 2D `height` layer and a finite-difference gradient.
+- **Kernels** gain an optional `#bind volume height` (native volume, not VDB):
+  - `apply` + `interior_collision_snap`: collision against `min(collision_sdf, ground)` — existing stop / slide / bounce response, radius-aware band.
+  - `surface`: hug the terrain at an offset (hover height or depth).
+  - `avoid`: optional steering before contact.
+  - `density`: optional 2D `flow` layer (HeightField Erode) — gradient in the ground plane, roots follow drainage lines.
+- **Solver parms** (tip radii): `ground_enable`; side **Above** (collide above ground, hug the ground) / **Below** (collide underground, hug a target depth) / **Weave** (no collision, pulled toward the surface from both sides); offset; response; per-use toggles collide / hug / avoid / flow.
+- **`mask` stays out of the solver** → a "scatter from map" option on the `bg_attractors` subnet. Later masks: rock / hardness → collision response (`response_type` / `avoid_weight`); shade → `irradiance`.
+- **Stages**: ~~(1) single objects input~~, ~~(2) OpenCL heightfield probe~~ (works: `noforcealign` + row-vector `xformtovoxel` + `sample2d`), ~~(3) ground collision~~ (`apply`, `interior_collision_snap`, outside-terrain option) — landed, see changelog. Next: (4) hug / avoid / flow; (5) test terrain at scene scale + docs.
 
-### 2. One objects input
-Kernels bind VDBs by name, so every field can arrive in one stream: merge everything into solver input 2 and point `import_collisions` at input 2; input 3 goes away. Name-based binds already prevent a field reaching the wrong kernel (the reason for the two buses).
-
-### 3. Use in other projects (no HDA)
+### 2. Use in other projects (no HDA)
 - **Package** per user (`%APPDATA%/SideFX/houdini22.0/packages/biogrowth.json` → repo `hou/package/`) — live: every project compiles against the repo's `biogrowth.cl` on the checked-out branch.
 - **Shelf tools** in the package (`hou/package/toolbar/`): **Import** pastes the current BioGrowth network (seeds, attractors, solver, output, surface) from a saved network file in the repo; **Publish** saves improved nodes back — improvements made on a shot flow back into the master. Until then: File → Merge from `biogrowth.hiplc`.
 - **Keep `biogrowth.cl` backward compatible** — add helpers, never rename / remove: kernels live inside each scene, older scenes must keep compiling. Finished shots render from caches.
 - **Decouple sources from the solver** on the way: `bg_seeds` reads `base_radius` / `light_credit_grace` from the solver (`sim_path`), and `set_seed` / `set_attractor` initialize solver-internal attributes. The solver should own its schema; sources only produce points.
 
-### 4. Render all the way through
+### 3. Render all the way through
 - **Cache** after `OUT_tree_nodes` (File Cache, points only — the solver is ~1 s/frame at scale); mesh and lookdev from the cache.
 - **Karma / Solaris**: the mesh carries `uv`, `v` (velocity blur on growing tips) and the output contract as primvars — `age`, `dist_root`, `dist_to_tip`, `vitality`, `dead`, `branch_id`; detail `max_*` arrive as constant primvars.
 - **MaterialX**: young → mature colour, bark along v (`dist_root`), dead wood, per-branch variation from `branch_id`. Optional constant texel density: u × `pscale / base_radius`.
 
-### 5. Collision hook — impulse damage + contact
+### 4. Collision hook — impulse damage + contact
 `apply`'s collision stage already computes `push` and the surface normal. Add `damage += impulse_gain × max(0, push − impulse_threshold)` — the last missing damage source (wall hits shed branches). From the same hook write `f@contact` (0–1) and `v@contact_N` (surface normal), consumed by:
 - **Flattened sections** in `bg_surface` (see below): where a branch rests on a surface, `up = contact_N` and `scale = (1, flatten, 1)`.
 - A thigmotropism velocity modifier (tendril wrap).
 
-### 6. Watertight Y-junctions
+### 5. Watertight Y-junctions
 Option in `bg_surface`: sweep → VDB from Polygons → Convert VDB (+ smooth). Hero renders only (cost scales with voxel res). Default stays direct sweep + `offset_lateral_start`.
 
-### 7. Mechanical era (downstream deformer)
+### 6. Mechanical era (downstream deformer)
 Gravity sag, wind, snow load on finished polylines — never inside the growth solver. Try Vellum Hair first (native; per-point stiffness from `pscale` + `age`; root pinned) before a custom Cosserat / PBD solver. Design notes: [archive/biogrowth-plan.md](archive/biogrowth-plan.md#mechanical-deformation--downstream-pass-not-part-of-the-sca-solver).
 
 ## `bg_surface` — non-round sections
 Branches shouldn't end up perfect tubes. Everything hangs on the stable per-point frame (`frames`: `N` tangent + `up`, parallel-transported — no flips, no twist), which Sweep reads together with vec3 `scale` (Transform Using Curve Point Attributes):
-- **Elliptical / flattened**: `scale = (sx, sy, 1)` per point. Flatten on contact from the collision hook (5); authored ovality from the contract (e.g. by `split_depth`, `dist_root`).
+- **Elliptical / flattened**: `scale = (sx, sy, 1)` per point. Flatten on contact from the collision hook (4); authored ovality from the contract (e.g. by `split_depth`, `dist_root`).
 - **Flares**: radius multiplier near the root and at junctions (buttress roots, branch collars) from `dist_root` / `dist_branch` — deliberate, unlike the removed radius blur.
 - **Custom profiles**: Sweep's cross-section input with several profiles (lobed, fluted roots) picked per curve through its `variant` attribute, e.g. hashed from `branch_id`.
 - **Surface detail**: displacement after the sweep from the arc-length UVs (bark), geometry or shader side.
@@ -61,8 +63,8 @@ Branches shouldn't end up perfect tubes. Everything hangs on the stable per-poin
   3. *Consume* — `branch_autonomy` reads `irradiance × transmittance`: shaded interior / lower branches lose `light_credit` and stall → bare interiors, outward crowns, branches avoiding each other's shade. Optional: phototropism toward least shadow.
 
   Starved branches **freeze**, never delete (split-streams invariant) — the "pruning" shows in shading through the `dead` mask of the output contract. Real shedding would need ptnum-preserving subtree deletion — separate work. Big value for trees / bushes / dense canopies, little for vines, none for roots.
-- **Climbing adhesion** — attach / detach on surfaces (Hädrich 2017), built on the collision-hook contact (5).
-- **Soil resources for roots** — resource-gradient VDBs (water / nutrients, Rhizomorph 2023) through the heightfield driver (1) onto the `density` field.
+- **Climbing adhesion** — attach / detach on surfaces (Hädrich 2017), built on the collision-hook contact (4).
+- **Soil resources for roots** — resource-gradient VDBs (water / nutrients, Rhizomorph 2023) through the heightfield ground (1) onto the `density` field.
 
 ## Later
 - **HDA family**, once the interface is stable — five HDAs on the SOP-solver pattern of MPM / FLIP / Vellum (sources → objects → solver → surface), tab-menu labels "BioGrowth Seeds / Attractors / Objects / Solver / Surface" under a BioGrowth submenu, in `hou/package/otls/`:

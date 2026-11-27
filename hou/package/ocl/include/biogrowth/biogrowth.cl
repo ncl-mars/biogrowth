@@ -106,4 +106,39 @@ inline bool bg_grid_eligible(int split_depth, int frame,
 #define BG_DOMINANCE_SCALE 1000.0f
 
 
+// ---------------------------------------------------------------------------
+// Heightfield ground (optional). Kernels bind the 2D `height` layer as a
+// native volume, read from a point kernel (see hou/scripts/ocl/refs/inputs.cl):
+//   #bind volume height float input=1 read optional xformtovoxel resolution voxelsize noforcealign
+// and sample it with  @height.sample2d(bg_hf_index(P, @height.xformtovoxel)).
+// SOP -> index treats P as a ROW vector (verified against VEX volumesample,
+// 2026-11-27: max diff 1.2e-4). The height doesn't depend on P.y.
+// Assumes the standard heightfield orientation: ground in world XZ, up = +Y.
+// ---------------------------------------------------------------------------
+inline float2 bg_hf_index(float3 p, float16 m) {
+    return (float2)(p.x * m.s0 + p.y * m.s4 + p.z * m.s8 + m.sc,
+                    p.x * m.s1 + p.y * m.s5 + p.z * m.s9 + m.sd);
+}
+
+// Is the index (from bg_hf_index) over the terrain? sample2d clamps outside, which
+// would extend the border forever; callers skip the ground when this is false.
+// xres / yres come from the `resolution` bind flag (@height.xres / @height.yres).
+inline int bg_hf_inside(float2 idx, int xres, int yres) {
+    return idx.x >= 0.0f && idx.y >= 0.0f && idx.x <= (float)xres && idx.y <= (float)yres;
+}
+
+// Signed distance to the ground, positive above, and the ground normal, from
+// five bilinear heights: h at P, hx0 / hx1 at P -/+ d along world X, hz0 / hz1
+// along world Z. First order: vertical gap divided by the slope factor,
+// exact on planes, close near the surface (where collision and hugging act).
+inline float bg_ground_sdf(float py, float h, float hx0, float hx1,
+                           float hz0, float hz1, float d, float3 *n) {
+    float gx  = (hx1 - hx0) / (2.0f * d);
+    float gz  = (hz1 - hz0) / (2.0f * d);
+    float inv = rsqrt(1.0f + gx * gx + gz * gz);
+    *n = (float3)(-gx, 1.0f, -gz) * inv;
+    return (py - h) * inv;
+}
+
+
 #endif // __BIOGROWTH_CL__

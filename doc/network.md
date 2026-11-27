@@ -15,17 +15,17 @@ Tree nodes and attractors share one stream for the grid build and `attract`, the
 ## Outside the solver (setup)
 
 ```
- [Add: root_pt]          [Box: attractor_bounds]    [VDB Combine: union]    [VDB Combine: union]
-       |                         |                          |                        |
- [AW: set_seed]          [PtsFromVol: scatter]      [constraints bus]        [collision bus]
+ [Add: root_pt]          [Box: attractor_bounds]    [merge_constraints]      [merge_collision]
        |                         |                  avoid_sdf, avoid_weight, collision_sdf,
-       |                  [AW: set_attractor]       surface_sdf, density,    response_type
+ [AW: set_seed]          [PtsFromVol: scatter]      surface_sdf, density,    response_type
        |                         |                  light_dir, irradiance,
-       |                  [switchif1]  <-- $SF==1   damage_field
-       |                         |                          |                        |
-       v                         v                          v                        v
-   (input 0)                (input 1)                   (input 2)                (input 3)
-       \_________________________\________________________/________________________/
+       |                  [AW: set_attractor]       damage_field
+       |                         |                          \                  /
+       |                  [switchif1]  <-- $SF==1          [Merge: objects]  (every field, bound by name)
+       |                         |                                 |
+       v                         v                                 v
+   (input 0)                (input 1)                          (input 2)
+       \_________________________\________________________________/
                                   |
                          [SOP Solver: bg_solver]
                                  |
@@ -83,14 +83,14 @@ Indexing: 0-based throughout this doc (matches Houdini's native convention — `
   ───────────────────────────                          ──────────────────
           │                                                    │
    damage system (each Switch-gated)                  
-          │   [OpenCL: damage_field]   ← OM import_constraints, Input 2
+          │   [OpenCL: damage_field]   ← OM import_objects, Input 2
           │   [Switch: damage_field_enable]                    │
           │   [OpenCL: damage_propagate]                       │
           │   [Switch: damage_propagate_enable]                │
           │   [Switch: damage_enable]   (master bypass)        │
           │                                                    │
    soft contributors (each Switch-gated)                       │ 
-          │   [OM: import_constraints] ← Input 2               │ 
+          │   [OM: import_objects] ← Input 2                   │ 
           │   [OpenCL: surface]      → surface_enable          │               
           │   [OpenCL: density]      → density_enable          │
           │   [OpenCL: photo]        → photo_enable            │
@@ -104,15 +104,13 @@ Indexing: 0-based throughout this doc (matches Houdini's native convention — `
           │                                                    │
    velocity modifier chain (each Switch-gated)                 │
           │   [OpenCL: allometric]      → allometric_enable    │
-          │   [OpenCL: branch_autonomy] → branch_autonomy_enable  ← import_constraints
+          │   [OpenCL: branch_autonomy] → branch_autonomy_enable  ← import_objects
           │   [OpenCL: damage_growth]   → damage_enable        │
           │   [OpenCL: senescence]      → senescence_enable    │
           │           ← future modifiers slot here              
           │                                                    │
-          [OM: import_collisions] ← Input 3                    │
-          │   collision_sdf + response_type                    │
           │                                                    │
-          [OpenCL: apply]                              [OpenCL: cull]  ← Input 1: tree-stream P
+          [OpenCL: apply]  ← import_objects            [OpenCL: cull]  ← Input 1: tree-stream P
           │   P_new = P + v·dt; radius-aware collision         (vload3 on @tree_P.data)
           │   snap + response; writeback @P, @v, @arc_* │
           │                                                    │
@@ -124,7 +122,7 @@ Indexing: 0-based throughout this doc (matches Houdini's native convention — `
           [OpenCL: dominance_finalize]                         │           && @is_attractor==1
           [Switch: dominance_enable]                           │
           │                                                    │
-          [OpenCL: interior_collision_snap]  ← import_collisions
+          [OpenCL: interior_collision_snap]  ← import_objects
           [Switch: collision_snap_enable]                      │
           │                                                    │
           [AW: topology]                              [Blast: blast_unactive]
@@ -139,7 +137,7 @@ Indexing: 0-based throughout this doc (matches Houdini's native convention — `
                       OUT
 ```
 
-Order note: `merge_new_attractors → grid_{bounds,count,scatter} → attract → split_tree_nodes → [tree: damage_* → soft contributors → integrate → velocity-modifier chain → apply → murray_* → dominance_* → interior_collision_snap → topology] ∥ [attractors: cull → blast_unactive] → merge_attractors → del_grid_attr`. The split happens after `attract` so the grid kernels can stay on the merged stream; cross-stream access only kicks in for `cull` (reads tree-stream `@P` via Input 1). **Integrate is small** — it does pure force → velocity (Euler + clamp) plus interior vigor accumulation. **Velocity modifiers** (`allometric` → `branch_autonomy` → `damage_growth` → `senescence`) live in their own kernels in a chain between integrate and apply, each Switch-gated. **Apply** consumes velocity → P + collision + writeback; collision is the only thing left fused inside apply because it's a position resolver (post-step P_new snap + conditional v rewrite, register-resident across the snap). Avoid is its own soft contributor (`avoid_sdf` on the constraints bus, distinct from `collision_sdf`). Murray + dominance run *before* topology so it reads this-frame `pscale` and `dominance`; `interior_collision_snap` runs right after them so it pushes out nodes that this frame's Murray thickened into the collider. Damage event sources (`damage_field`, `damage_propagate`) sit at the top of the tree-only stream so propagated damage is visible to all downstream consumers the same frame.
+Order note: `merge_new_attractors → grid_{bounds,count,scatter} → attract → split_tree_nodes → [tree: damage_* → soft contributors → integrate → velocity-modifier chain → apply → murray_* → dominance_* → interior_collision_snap → topology] ∥ [attractors: cull → blast_unactive] → merge_attractors → del_grid_attr`. The split happens after `attract` so the grid kernels can stay on the merged stream; cross-stream access only kicks in for `cull` (reads tree-stream `@P` via Input 1). **Integrate is small** — it does pure force → velocity (Euler + clamp) plus interior vigor accumulation. **Velocity modifiers** (`allometric` → `branch_autonomy` → `damage_growth` → `senescence`) live in their own kernels in a chain between integrate and apply, each Switch-gated. **Apply** consumes velocity → P + collision + writeback; collision is the only thing left fused inside apply because it's a position resolver (post-step P_new snap + conditional v rewrite, register-resident across the snap). Avoid is its own soft contributor (`avoid_sdf`, distinct from `collision_sdf`). Murray + dominance run *before* topology so it reads this-frame `pscale` and `dominance`; `interior_collision_snap` runs right after them so it pushes out nodes that this frame's Murray thickened into the collider. Damage event sources (`damage_field`, `damage_propagate`) sit at the top of the tree-only stream so propagated damage is visible to all downstream consumers the same frame.
 
 **The split-streams invariant.** Tree_node ptnums never change, ever. Topology may only **append** new children to the end of the tree-only stream. No deletes, no reorders, no upstream sorts on tree_nodes. `parent_id` set at spawn time as `@ptnum` stays valid for the lifetime of the tree. Branch autonomy + allometric both freeze velocity rather than killing — preserving this invariant. If you ever need to *delete* a tree_node, either (a) revive stable-id machinery for tree-only, or (b) cascade-delete entire subtrees in a way that preserves remaining ptnums. Don't introduce surprise deletion; the blast group is guarded `active == 0 && is_attractor == 1` precisely to enforce this.
 
@@ -147,15 +145,12 @@ Order note: `merge_new_attractors → grid_{bounds,count,scatter} → attract �
 
 **`parent_id` is now a permanent raw ptnum.** Pre-refactor, `blast_unactive` deleted attractors from the merged stream, shifting tree_node ptnums every frame. The fix at the time was a stable-id indirection (`assign_sids` / `resize_sid_lookup` / `resolve_sid_scatter` / `resolve_parent_id`) rebuilding `parent_id` from a never-reused `parent_stable_id` each frame. The split-streams refactor (2026-04-25) made all of that unnecessary: tree_nodes live on their own stream throughout the solver, topology only appends, and the re-merge puts trees first so their ptnums survive into the next frame's solver input unchanged. `parent_id = @ptnum` at spawn stays valid across all subsequent frames — no resolve chain, no `stable_id` / `parent_stable_id` / `sid_to_ptnum` attributes. See [archive/optimization.md](archive/optimization.md) for the archived stable-id mechanism.
 
-**Four solver inputs (0-based, matches Houdini).**
+**Three solver inputs (0-based, matches Houdini).**
 - **Input 0** — seed (one-shot, frame-1).
 - **Input 1** — streaming attractors (sim feedback path via `merge_new_attractors`).
-- **Input 2** — constraints bus, read-only. All VDBs that steer or modulate: `avoid_sdf` + optional `avoid_weight` (avoid), `surface_sdf` (surface), `density` (density), `light_dir` float3 (photo), `irradiance` (branch autonomy), `damage_field` (damage source).
-- **Input 3** — collision bus, read-only. `collision_sdf` + optional `response_type`, consumed by `apply` and `interior_collision_snap`.
+- **Input 2** — **objects**, read-only: every field in one stream (merged outside as `objects`). Fields that steer or modulate: `avoid_sdf` + optional `avoid_weight` (avoid), `surface_sdf` (surface), `density` (density), `light_dir` float3 (photo), `irradiance` (branch autonomy), `damage_field` (damage source). Collision: `collision_sdf` + optional `response_type` (`apply`, `interior_collision_snap`). Optional heightfield ground: the `height` layer (native volume, `apply`, `interior_collision_snap`; next: `surface`, `avoid`, `density` via `flow`).
 
-Two separate buses because the semantics differ: constraints compose freely (forces into `force`, or scalar modulators); collision is authoritative and resolved inline in `apply` after the Euler step. Keeping them on distinct inputs avoids accidentally routing a collision SDF into a soft-force node or vice versa.
-
-**The buses are never combined inside the solver.** Each kernel that needs a VDB wires its Input 1 to the bus's dedicated Object Merge: `import_constraints` → solver Input 2, `import_collisions` → solver Input 3. A kernel needing both would take two inputs, not a merged bus. Every VDB bind is `optional` (except `avoid_sdf`, whose node is Switch-gated): an unwired field makes its consumer a no-op.
+**One stream, bound by name.** Inside the solver a single Object Merge, `import_objects` (`opinputpath("../..", 2)`), feeds Input 1 of every kernel that reads a field; each kernel binds only its own fields by name, so a field can't reach the wrong kernel. (Until 2026-11-27 constraints and collisions came in on separate inputs 2 and 3 as a safety measure; name-based binds make that unnecessary, and the optional heightfield ground needs the same stream to reach `apply`, `surface` and `density`.) Every bind is `optional` (except `avoid_sdf`, whose node is Switch-gated): an unwired field makes its consumer a no-op.
 
 ### merge_new_attractors
 Combines prev-frame geometry (tree nodes + surviving attractors from the previous frame's output) with the Input 1 attractor set. Only merges on frame 1 via Switch-If (`$SF == 1`) outside the solver. Tree-first ordering is preserved across the merge so tree_node ptnums stay at the front of the stream.
@@ -186,13 +181,13 @@ Attract owns the `att_*` accumulator exclusively. Writes to interior nodes are h
 
 ### VDB contributor pattern
 
-**Soft contributors (`surface` / `density` / `photo` / `avoid` / `self_collide`).** Separate OCL nodes between the damage block and `integrate`. Inputs: Input 0 = main geometry (work-item count), Input 1 = constraints bus (solver Input 2 via `import_constraints` Object Merge). Binding: `#bind vdb <name> float input=1 read` (scalar) or `float3` (vector). Sampling: `@<name>.worldSample(P)` / `@<name>.worldGradient(P)` (cnanovdb-backed). Force contract: skip non-tips → compute force vector → write to `force` (single-writer per point post-`force` rename). Order commutative.
+**Soft contributors (`surface` / `density` / `photo` / `avoid` / `self_collide`).** Separate OCL nodes between the damage block and `integrate`. Inputs: Input 0 = main geometry (work-item count), Input 1 = `import_objects` (solver Input 2). Binding: `#bind vdb <name> float input=1 read` (scalar) or `float3` (vector). Sampling: `@<name>.worldSample(P)` / `@<name>.worldGradient(P)` (cnanovdb-backed). Force contract: skip non-tips → compute force vector → write to `force` (single-writer per point post-`force` rename). Order commutative.
 
-**`biogrowth_vdb_avoid` (OpenCL @KERNEL) — soft SDF anticipation.** Tips-only filter. Samples `avoid_sdf` at `@P`; if `sdf < avoid_range` and the tip is moving into the field (`dot(v, n) < 0`), computes the velocity-reflection direction `normalize(v - 2·vn·n)`, scales by `avoid_strength × (1 - smoothstep(0, avoid_range, sdf)) × sample(avoid_weight)`, writes to `force`. `avoid_sdf` is its own VDB on the constraints bus — distinct from `collision_sdf` on the collision bus. Authoring intent: avoid is steering (low-res, wide-band field), collision is precision (high-res, narrow-band field). Switch-SOP `avoid_enable`. Parms: `avoid_strength`, `avoid_range`.
+**`biogrowth_vdb_avoid` (OpenCL @KERNEL) — soft SDF anticipation.** Tips-only filter. Samples `avoid_sdf` at `@P`; if `sdf < avoid_range` and the tip is moving into the field (`dot(v, n) < 0`), computes the velocity-reflection direction `normalize(v - 2·vn·n)`, scales by `avoid_strength × (1 - smoothstep(0, avoid_range, sdf)) × sample(avoid_weight)`, writes to `force`. `avoid_sdf` is its own VDB, distinct from `collision_sdf`. Authoring intent: avoid is steering (low-res, wide-band field), collision is precision (high-res, narrow-band field). Switch-SOP `avoid_enable`. Parms: `avoid_strength`, `avoid_range`.
 
 **self_collide (OpenCL @KERNEL) — tip-only self-repulsion.** Tips-only filter. 27-cell search over the same grid as attract. For each candidate: distance check first (`d2 < (r_me + r_other)²`), then bidirectional `parent_id` walk up to `ancestor_hops` levels — skip if either chain reaches the other. Force = Σ `normalize(delta) × (1 - smoothstep(0, r_sum, d))`, scaled by `self_collide_strength`, atomic-added into `force`. Unit-dir contract opt-out (sum of weighted vectors; multiple near neighbours push harder than one). Per-node radius: `f@pscale` — on interior nodes, written by `murray_finalize` each frame as `(Σ r_child^p)^(1/p)`; on tips, keeps its spawn-time value (seed=`base_radius`; mainline inherits unchanged; lateral multiplies by `taper_decay`). `parent_id` is permanently valid post-split-streams — no per-frame resolve needed.
 
-**Wall handling.** `avoid` and `collision` are separate subsystems with separate authoring contracts. **Avoid** is a soft contributor (`biogrowth_vdb_avoid`) on the constraints bus, reading a dedicated `avoid_sdf` — a force, writes to `force`; author it low-res, wide-band (steering). **Collision** is resolved inline in `apply` because it's a position resolver tightly coupled to the Euler step; author `collision_sdf` high-res, narrow-band (precision).
+**Wall handling.** `avoid` and `collision` are separate subsystems with separate authoring contracts. **Avoid** is a soft contributor (`biogrowth_vdb_avoid`) reading a dedicated `avoid_sdf` — a force, writes to `force`; author it low-res, wide-band (steering). **Collision** is resolved inline in `apply` because it's a position resolver tightly coupled to the Euler step; author `collision_sdf` high-res, narrow-band (precision).
 
 ### integrate (OpenCL @KERNEL) — force → velocity + interior vigor
 Runs over every tree node. Two branches in one dispatch:
@@ -219,17 +214,17 @@ Between `integrate` and `apply`. Each modifier is tips-only and follows one reci
 Modifiers slow or freeze tips — they never kill them. Killing tips orphaned their future children and flickered (the original `allometric_cull` with `active=0` was replaced for that reason), and freezing preserves the split-streams invariant.
 
 ### apply (OpenCL @KERNEL) — velocity → position + collision + writeback
-Tips only. Input 1 = collision bus (solver Input 3).
+Tips only. Input 1 = `import_objects` (solver Input 2).
 
 ```
 P_new = P + v·dt
 arc_since_spawn, arc_total_since_lateral, arc_total_since_seed += |v·dt|
 ```
 
-**Inline collision** (hard post-step resolve), when `collision_enable` and `collision_sdf` is bound. Radius-aware: the tube surface, not the centerline, stays off the collider. `band = surface_band + pscale`; sample `sdf_new = collision_sdf.worldSample(P_new)`. If `sdf_new < band`:
-- `n = normalize(grad_sdf_new)`, `push = band - sdf_new`.
+**Inline collision** (hard post-step resolve) against the **closest collider** at `P_new`: the VDB `collision_sdf` (when `collision_enable` and bound) and / or the optional **heightfield ground** (see below). Radius-aware: the tube surface, not the centerline, stays off the collider. `band = surface_band + pscale`. If the closest signed distance `sdf < band`:
+- `n` = its normal (SDF gradient, or the ground normal), `push = band - sdf`.
 - Snap: `P_new += n × push`, then `dP = P_new - P` — arc attributes accumulate the actual post-snap displacement.
-- Dispatch `response_type = round(sample(response_type, P_new))` (default 2 when unbound):
+- Dispatch the response — `response_type = round(sample(response_type, P_new))` for the VDB (default 2 when unbound), `ground_response` for the ground:
   - `0` none — position snap only.
   - `1` stop — `v = 0`.
   - `2` slide — `v = (v - vn·n) × (1 - friction)`.
@@ -238,7 +233,14 @@ arc_since_spawn, arc_total_since_lateral, arc_total_since_seed += |v·dt|
 
 **Writeback.** Commit `P_new`, `v`, arc attributes.
 
-Parms: `collision_enable`, `surface_band`, `friction`, `restitution`.
+Parms: `collision_enable`, `surface_band`, `friction`, `restitution`; ground: `ground_enable`, `ground_collide`, `ground_side`, `ground_response`, `ground_outside`.
+
+**Heightfield ground (optional).** The 2D `height` layer of a Houdini heightfield merged into the objects input, read natively — no VDB conversion (fine roots vs metre-scale terrain; the heightfield already is the exact surface). With no heightfield, or `ground_enable` off, nothing changes.
+- Bind (as in `hou/scripts/ocl/refs/inputs.cl`): `#bind volume height float input=1 read optional xformtovoxel resolution voxelsize noforcealign`. `noforcealign` is required when a point kernel reads a volume. H22 volumes have no `worldSample`: SOP → index with `bg_hf_index(P, @height.xformtovoxel)` (P as a **row vector** — verified against VEX `volumesample`, max diff 1.2e-4), then `@height.sample2d(index)` (bilinear). The height doesn't depend on `P.y`.
+- `bg_ground_sdf` (in `biogrowth.cl`): signed distance `(P.y − h) / sqrt(1 + |∇h|²)` (positive above) and normal `(−∂h/∂x, 1, −∂h/∂z)` normalised, from five bilinear heights (central differences, step = `voxelsize_x`). First order: exact on planes, close near the surface where it matters.
+- `ground_side`: **Above** — tips stay above ground; **Below** — sign flipped, tips stay underground; **Weave** — no ground collision.
+- `ground_outside`: **No Ground** (default) — beyond the heightfield bounds (`bg_hf_inside`, index outside `[0, xres] × [0, yres]`) there is no ground, roots fall / grow freely; **Extend Border** — `sample2d` clamps, the border heights extend forever.
+- Assumes the standard heightfield orientation (ground in world XZ, up +Y).
 
 **Why collision stays fused in apply.** It is a *position resolver*, not a force: it must run after the step (tests the post-step `P_new`), needs `v` / `P_new` register-resident across snap + response, and writes attributes no contributor touches. Avoid, by contrast, fits the contributor contract and lives in its own kernel ([archive/avoid.md](archive/avoid.md)).
 
@@ -286,7 +288,7 @@ Runs over every tree node with a parent. Tips atomic_add `dominance_strength × 
 Runs over every tree node. `f@dominance = dominance_acc / BG_DOMINANCE_SCALE; dominance_acc = 0`. Mirrors `murray_finalize` structure. Together with `dominance_step`, Switch-gated by `dominance_enable`.
 
 ### interior_collision_snap (OpenCL @KERNEL) — radius-driven push-out
-Interior nodes only (tips are handled in `apply`). Input 1 = collision bus (`import_collisions`). Murray thickens interior nodes after they froze, so a tube laid down clear of the collider can grow into it. If `collision_sdf(P) < surface_band + pscale`, push `P` out along the SDF gradient by the difference. No-op when clear or when `collision_sdf` is unbound. Switch-gated by solver toggle `collision_snap_enable` (default off). `surface_band` is channel-referenced from the solver.
+Interior nodes only (tips are handled in `apply`). Input 1 = `import_objects` (solver Input 2). Murray thickens interior nodes after they froze, so a tube laid down clear of the collider can grow into it. If the closest collider — `collision_sdf` and / or the heightfield ground (same rules as `apply`) — is within `surface_band + pscale` of `P`, push `P` out along its normal by the difference. No-op when clear or when nothing is bound. Switch-gated by solver toggle `collision_snap_enable` (default off). `surface_band` is channel-referenced from the solver.
 
 This is the one deliberate exception to "interior nodes never move": the move is a small radius-driven correction, never a growth step, and it never touches ptnums.
 
@@ -366,13 +368,13 @@ Tip-only filter; runs in its own OCL kernel (`biogrowth_senescence.cl`) so it ca
 
 ### Branch autonomy — light-debt growth scaling
 
-Per-node `f@light_credit` accumulates from a scalar `irradiance` VDB on the constraints bus, decays slowly. Tip velocity scales by `pow(light_credit / mortality, curve)` — shaded tips dim smoothly. No deletion (preserves the split-streams invariant); damage produces *freeze*, not vanish. Render-side fade is the path for visual self-pruning.
+Per-node `f@light_credit` accumulates from a scalar `irradiance` VDB on the objects input, decays slowly. Tip velocity scales by `pow(light_credit / mortality, curve)` — shaded tips dim smoothly. No deletion (preserves the split-streams invariant); damage produces *freeze*, not vanish. Render-side fade is the path for visual self-pruning.
 
 `branch_autonomy` velocity modifier (Switch-gated):
 - **All tree_nodes**: `light_credit += (intake - drain) × dt` where `intake = irradiance × intake_gain` and `drain = damage × intake_drain × (damage_enable > 0)`. Multiplicative decay `*= (1 - decay × dt)`.
 - **Tips**: `v *= pow(clamp(light_credit / mortality, 0, 1), curve)`.
 
-`irradiance` is a **scalar** VDB on the constraints bus, distinct from the float3 `light_dir` field used by phototropism. Diffuse-shade scenes need both: `irradiance` carries magnitude (credit accumulation), `light_dir` carries direction (tip steering).
+`irradiance` is a **scalar** VDB on the objects input, distinct from the float3 `light_dir` field used by phototropism. Diffuse-shade scenes need both: `irradiance` carries magnitude (credit accumulation), `light_dir` carries direction (tip steering).
 
 Parms: `branch_autonomy_enable`, `light_credit_grace`, `light_credit_decay`, `light_credit_mortality`, `light_credit_curve`, `light_credit_intake_gain`. Schema: `f@light_credit` seeded to grace value, inherited at every spawn.
 
@@ -409,7 +411,7 @@ Parms: `dominance_enable`, `dominance_strength`, `dominance_decay`, `dominance_k
 Per-node `f@damage ∈ [0,1]` written by event sources, consumed by other rules via `(1 - damage × damage_enable)` modulators. Decoupled from any single rule — composes with everything. Children inherit parent damage at spawn (continuation, not a propagation hop).
 
 **Sources:**
-- **`damage_field` kernel** — VDB-driven (pyro heat, painted danger zones, animated burn fields). Reads scalar `damage_field` VDB on constraints bus, accumulates `(sample - threshold) × gain × dt` per frame. Switch-SOP `damage_field_enable`.
+- **`damage_field` kernel** — VDB-driven (pyro heat, painted danger zones, animated burn fields). Reads scalar `damage_field` VDB on the objects input, accumulates `(sample - threshold) × gain × dt` per frame. Switch-SOP `damage_field_enable`.
 - **`damage_propagate` kernel** — parent → child `max(self, parent × decay)` propagation. State inheritance, not event accumulation. One hop per frame; transitive over time. Switch-SOP `damage_propagate_enable`.
 - **Scripted breakage** — drop a small wrangle on the tree-only stream for one-off events: `if (@Frame == N && @ptnum == X) @damage = clamp(@damage + 1.0, 0, 1);`. Tree_node ptnums are stable post-split-streams, so direct ptnum references work.
 - **Collision impulse** (planned, see [todo.md](todo.md)): inside `apply`'s collision stage, accumulate `damage += impulse_gain × push` when push exceeds a threshold.
@@ -599,13 +601,19 @@ On `bg_solver` (the Solver SOP), in panel order. **Canonical units:** `base_radi
 | `child_velocity_inherit` | — | 1 | `child.v = parent.v × this` on spawn |
 | **Tropism (built-in)** | | | |
 | `tropism` | — | 0 -1 0 | built-in tropism direction |
-| `tropism_strength` | × r | 640 | built-in tropism force |
+| `tropism_strength` | × r | 2000 | built-in tropism force |
 | **Collisions** | | | |
 | `collision_enable` | toggle | off | collision in `apply` |
 | `collision_snap_enable` | toggle | off | Switch-gate `interior_collision_snap` |
 | `surface_band` | × r | 0 | extra clearance from the collider, on top of the tube radius |
 | `friction` | — | 0.3 | slide response |
 | `restitution` | — | 0.5 | rebound response |
+| **Ground (heightfield)** | | | |
+| `ground_enable` | toggle | on | optional heightfield ground (`height` layer on the objects input) |
+| `ground_side` | — | above | Above / Below (tips stay underground) / Weave (no ground collision) |
+| `ground_collide` | toggle | on | collide with the ground (radius-aware) |
+| `ground_response` | — | slide | None / Stop / Slide / Rebound on ground contact |
+| `ground_outside` | — | none | beyond the terrain: No Ground (fall) / Extend Border |
 | **Constraints** | | | |
 | **Avoid** | | | |
 | `avoid_enable` | toggle | on | Switch-gate `avoid` |
