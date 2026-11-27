@@ -40,13 +40,21 @@ inline int bg_cell_valid(int3 coord, int3 grid_res) {
 #define BG_DIR_SCALE 10000.0f
 
 // ---------------------------------------------------------------------------
-// Fixed-point scale for Murray's rule radius propagation.
-// Each interior node accumulates Sum(r_child^p) * BG_MURRAY_SCALE.
-// Direct-child count is typically <= 4 and r^p <= 1 for base_radius <= 1,
-// so 1e4 keeps well within int32 range with plenty of precision.
-// Reserved separately from BG_DIR_SCALE so the two semantics stay decoupled.
+// Float atomic add via compare-and-swap (OpenCL 1.2 has int atomics only).
+// Retries while another work item wrote the slot in between, so cost grows
+// with contention: use it where few writers share a slot (children -> parent:
+// direct children only). Hotspot accumulators (att_*) stay on fixed-point.
+// Scale-free: no quantum, no int32 overflow — Murray's r^p spans many orders
+// of magnitude between sub-mm tips and thick trunks.
 // ---------------------------------------------------------------------------
-#define BG_MURRAY_SCALE 10000.0f
+inline void bg_atomic_add_float(volatile __global float* addr, float val) {
+    union { unsigned int u; float f; } old_v, new_v;
+    do {
+        old_v.f = *addr;
+        new_v.f = old_v.f + val;
+    } while (atomic_cmpxchg((volatile __global unsigned int*)addr,
+                            old_v.u, new_v.u) != old_v.u);
+}
 
 
 inline void bg_atomic_add_dir(global int* gx, global int* gy, global int* gz,

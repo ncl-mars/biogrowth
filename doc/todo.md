@@ -7,13 +7,8 @@ Pending work only. Shipped features: [changelog.md](changelog.md). Per-rule refe
 ### 1. Portable include paths
 Every kernel does `#include "$HIP/scripts/ocl/include/biogrowth.cl"`, which breaks as soon as a scene lives in another project folder. Ship a Houdini package (`hou/packages/biogrowth.json`) that sets `BIOGROWTH=<repo>/hou` and prepends it to `HOUDINI_PATH`; switch every include to `$BIOGROWTH/scripts/ocl/include/...`. Smallest step, prerequisite for 2–4.
 
-### 2. Global simulation scale factor (mandatory)
-Radius laws break at small world sizes. Concretely, `murray_propagate` pushes `(int)(r^p × BG_MURRAY_SCALE + 0.5)`: at r = 0.5 mm, p = 2 → `2.5e-7 × 1e4` rounds to 0 → `murray_acc` stays 0 → finalize skips → parents pinned at spawn radius. Same family: SDF bands (`surface_band`, `avoid_range`), `1e-6` epsilons in kernels, VDB voxel sizes, allometric `k·r^exp`.
-
-- **Scale-in / scale-out** wrapped around the solver (inside the HDA, see 3): transform seed + attractors + bus VDBs by `s`, run, invert at output (`P`, `branch_radius`, `velocity`). SDF VDB *values* need `× s` too — Transform SOP only rescales the grid transform (verify).
-- **Canonical unit = `base_radius`** (tip radius = 1), not the trunk. Murray only grows radii tips → root, so the tip is the smallest radius in the tree; anchoring there keeps every `r^p` well above the fixed-point quantum.
-- **Murray accumulator → float atomics** (`atomic_cmpxchg` add loop; contention = direct children ≤ ~5, negligible). Int32 fixed-point also overflows on the trunk at p = 3 once trunk/tip > ~60 (`60³ × 1e4 ≈ 2.1e9`). Scaling fixes the bottom end, float atomics fix both. Dominance is unitless — unchanged.
-- **Unit-bearing parms** (convert, or author in canonical units — see Decisions): lengths `step_size`, `perception_radius`, `kill_radius`, `base_radius`, `avoid_range`, `surface_band`, `surface_range`, `target_iso`, `senescence_max_arc`; speeds `max_speed`, `lateral_init_speed`; accelerations every `*_strength`; `allometric_k` (unit `length^(1−exp)`). Unitless: `damping`, exponents, curves, `taper_decay`, dominance, damage, light credit.
+### 2. `sim_scale` — preset portability (do with 3)
+Scale *correctness* is fixed (Murray on float atomics, `branch_radius` in world units — see changelog). What remains is portability: canonical units in, world out, so one preset works on a perfume bottle and a tree. Notes: SDF VDB *values* need `× s` (Transform SOP only rescales the grid transform — verify); unit-bearing parms: lengths `step_size`, `perception_radius`, `kill_radius`, `base_radius`, `avoid_range`, `surface_band`, `surface_range`, `target_iso`, `senescence_max_arc`; speeds `max_speed`, `lateral_speed_init`; accelerations every `*_strength`; `allometric_k` (unit `length^(1−exp)`).
 
 ### 3. HDA 1.0 — biogrowth in other projects
 - **Package** (from 1) auto-loads `hou/otls/` + includes in any project: one json pointer in the project's or user's `packages/`.

@@ -267,10 +267,10 @@ Arc-length on the tip path preserves overshoot and is drift-free under variable 
 Both spawn paths write `child.parent_id = @ptnum`. Post-split-streams, this is permanent — tree_node ptnums never change, so the raw ptnum reference stays valid for the lifetime of the tree.
 
 ### murray_propagate (OpenCL @KERNEL)
-Per-frame tips→root radius propagation, single-hop. Runs over every tree node with a parent. Each node pushes `r^p × BG_MURRAY_SCALE` (int fixed-point, atomic-adds race-safe across siblings) into its parent's `i@murray_acc`. Transitive tip→root propagation happens over successive frames — one hop per frame is in sync with how fast topology adds children. `BG_MURRAY_SCALE = 1e4` in biogrowth.cl (int32 headroom: typical direct-child count ≤ 4, `r^p ≤ 1`, well within range).
+Per-frame tips→root radius propagation, single-hop. Runs over every tree node with a parent. Each node pushes `r^p` into its parent's `f@murray_acc` with `bg_atomic_add_float` (compare-and-swap loop; siblings race on the slot, but only direct children write it, so retries are rare). Transitive tip→root propagation happens over successive frames — one hop per frame is in sync with how fast topology adds children. Float, not int fixed-point: `r^p` spans many orders of magnitude between sub-mm tips and thick trunks — the former `(int)(r^p × 1e4)` rounded small radii to 0 and overflowed int32 on trunks at p = 3, which forced scenes to run radii in a hidden unit.
 
 ### murray_finalize (OpenCL @KERNEL)
-Runs over every tree node. Skips tips (they keep their spawn-time `branch_radius` — a tip has no children, so its accumulator is 0). For interior nodes: `branch_radius = (murray_acc / BG_MURRAY_SCALE)^(1/p)`, then zero `murray_acc` for next frame. Gated on `murray_enable` — when disabled, just clears the accumulator so `branch_radius` stays at spawn-time values; re-enabling picks up live without a sim restart.
+Runs over every tree node. Skips tips (they keep their spawn-time `branch_radius` — a tip has no children, so its accumulator is 0). For interior nodes: `branch_radius = murray_acc^(1/p)` when `murray_acc > 0`, then zero `murray_acc` for next frame. Both kernels are Switch-gated by `murray_enable`; when off, `branch_radius` stays at spawn-time values.
 
 Ordering with self_collide: `self_collide` on frame N uses `branch_radius` as written by murray_finalize at end of frame N-1 — one-frame lag, imperceptible at current step sizes.
 
@@ -375,10 +375,10 @@ Parms: `branch_autonomy_enable`, `light_credit_grace`, `light_credit_decay`, `li
 
 ### Murray's rule — radius propagation
 
-Per-frame tips→root `r_parent^p = Σ r_child^p` propagation via `BG_MURRAY_SCALE` int fixed-point accumulator. Replaces geometric per-depth taper with biology-backed thickness from descendant count. Single-hop per frame; transitive over time. `p=2` (da Vinci pipe model) or `p=3` (true Murray hydrodynamic) — `p=3` recommended to keep seed radius proportional in large trees.
+Per-frame tips→root `r_parent^p = Σ r_child^p` propagation via a float CAS-atomic accumulator (scale-free: works at any world size). Replaces geometric per-depth taper with biology-backed thickness from descendant count. Single-hop per frame; transitive over time. `p=2` (da Vinci pipe model) or `p=3` (true Murray hydrodynamic) — `p=3` recommended to keep seed radius proportional in large trees.
 
 Two-kernel pattern (atomic-write + finalize-read can't safely fuse):
-- **murray_propagate**: each child atomic_adds `r^p × scale × mult × damage_factor` into parent's `murray_acc`. `mult` carries reaction-wood bias; `damage_factor` carries the damage modulator.
+- **murray_propagate**: each child atomic_adds `r^p × mult × damage_factor` into parent's `murray_acc`. `mult` carries reaction-wood bias; `damage_factor` carries the damage modulator.
 - **murray_finalize**: interior `branch_radius = (acc / scale)^(1/p)`, then reset acc.
 
 Parms: `murray_enable`, `murray_exponent`, `damage_enable`. Switch-SOP gates the propagate+finalize pair.
@@ -431,7 +431,7 @@ Parms: `phyllo_enable`, `phyllo_angle`, `leonardo_enable`, `lateral_pitch`, `lat
 
 ### Sweep meshing (post-solver)
 
-Per-frame tube meshing outside the solver: `tree_nodes → polypath → resample → blur_radius → set_pscale → sweep`. Reads `f@branch_radius` (Murray-driven) and produces a Round-Tube mesh with col=6. `offset_lateral_start` reads `i@is_lateral_start` and tucks each lateral's first vertex inside the parent tube to hide Y-junction seams.
+Per-frame tube meshing outside the solver: `tree_nodes → polypath → resample → blur_radius → set_pscale → sweep`. Reads `f@branch_radius` (Murray-driven) and produces a Round-Tube mesh with col=6. `branch_radius` is the real tube radius in world units: `set_pscale` copies it to `pscale` (`scale_radius` = 1) and the sweep radius is 1 — no hidden render-side scale. `offset_lateral_start` reads `i@is_lateral_start` and tucks each lateral's first vertex inside the parent tube to hide Y-junction seams.
 
 Watertight Y-junctions (`sweep → VDB from Polygons → Convert VDB`) are on the [roadmap](todo.md).
 
@@ -452,8 +452,8 @@ Watertight Y-junctions (`sweep → VDB from Polygons → Convert VDB`) are on th
 - Vigor state: `i@split_depth` (bifurcation count; seed=0, increments on lateral spawn only), `f@lateral_pressure` (interior pull accumulator, reset on lateral spawn), `v@last_att_force` (direction of last accumulated pull, used as fallback orientation when both `phyllo_enable` and `leonardo_enable` are off).
 - Phyllotaxis / cap state: `i@lateral_count` (per-node counter of laterals spawned from this node; gated by `max_laterals_per_node`), `i@phyllo_index` (azimuth rotation counter; inherits + increments on tip-extension, resets on lateral spawn).
 - Apical dominance: `i@dominance_acc` (int fixed-point accumulator; children atomic_add their decayed dominance into parent's slot each frame; reset by finalize), `f@dominance` (post-finalize float, consumed by topology threshold).
-- Self-collide state: `i@parent_id` (raw ptnum of parent; set at spawn; permanent post-split-streams since tree_node ptnums never change; seed=-1), `f@branch_radius` (per-node radius; seed=`base_radius`, mainline inherits unchanged, lateral multiplies by `taper_decay` — then overwritten every frame on interior nodes by Murray's finalize).
-- Murray state: `i@murray_acc` (fixed-point accumulator for `Σ r_child^p × BG_MURRAY_SCALE`; reset each frame by finalize on interior nodes, always 0 on tips).
+- Self-collide state: `i@parent_id` (raw ptnum of parent; set at spawn; permanent post-split-streams since tree_node ptnums never change; seed=-1), `f@branch_radius` (per-node tube radius in world units; seed=`base_radius`, mainline inherits unchanged, lateral = `base_radius × taper_decay` — then overwritten every frame on interior nodes by Murray's finalize).
+- Murray state: `f@murray_acc` (float accumulator for `Σ r_child^p`; reset each frame by finalize on interior nodes, always 0 on tips).
 - Sweep-meshing marker: `i@is_lateral_start` (set to 1 on lateral children in topology; 0 otherwise). Read by `offset_lateral_start` in the mesh chain.
 
 **Attractors:** `P`, `is_tree_node=0`, `is_attractor=1`, `active=1`, `closest_node` (debug/viz).
@@ -474,9 +474,11 @@ Every contributor (attract + shared) must:
    - `attract` → `att_*` + `att_count` (averaged in integrate).
    - All others → shared `v@force_acc` (raw vector sum; each contributor's strength is its own knob; single-writer-per-point so plain `@force_acc.set(@force_acc + force)`).
 
-Int fixed-point atomics are used only where several points genuinely write into the same slot: `att_*` (`BG_DIR_SCALE = 1e4`, attractors racing on the same node — int32 max ≈ 214k unit-vectors per axis), `murray_acc` (`BG_MURRAY_SCALE`) and `dominance_acc` (`BG_DOMINANCE_SCALE`) (siblings writing into their parent). Helpers in `biogrowth.cl`; recipe in [archive/acc-int-atomic-revival.md](archive/acc-int-atomic-revival.md).
+Cross-point atomics are used only where several points genuinely write into the same slot. Two flavours, helpers in `biogrowth.cl`:
+- **Int fixed-point** where values are bounded and contention can be high: `att_*` (`BG_DIR_SCALE = 1e4`, many attractors racing on one node — int32 max ≈ 214k unit-vectors per axis), `dominance_acc` (`BG_DOMINANCE_SCALE`, unitless signal). Recipe: [archive/acc-int-atomic-revival.md](archive/acc-int-atomic-revival.md).
+- **Float CAS** (`bg_atomic_add_float`) where values span orders of magnitude and only a few writers share a slot: `murray_acc` (children → parent).
 
-**Naming convention.** `_acc` suffix on an attribute = **accumulator** (persistent per-point, written by one or more contributors, consumed/reset per frame): `v@force_acc`, `i@murray_acc`, `i@dominance_acc`. Acceleration is never a persistent attribute — it lives as a local variable (`float3 a`) inside `integrate`. Exception: `att_*` predates the convention — the `att_` prefix is its own namespace.
+**Naming convention.** `_acc` suffix on an attribute = **accumulator** (persistent per-point, written by one or more contributors, consumed/reset per frame): `v@force_acc`, `f@murray_acc`, `i@dominance_acc`. Acceleration is never a persistent attribute — it lives as a local variable (`float3 a`) inside `integrate`. Exception: `att_*` predates the convention — the `att_` prefix is its own namespace.
 
 **Failure mode.** A contributor that skips the contract (e.g. writes a raw `1/d²` obstacle field into `force_acc`) dominates every other contributor near strong gradients. Opt-outs are deliberate and documented in the kernel header (density, photo, self_collide sum weighted vectors).
 
@@ -506,7 +508,7 @@ Int fixed-point atomics are used only where several points genuinely write into 
 | `leonardo_enable` | int | 0 | Leonardo pitch: `cos(θ) = (r_lat / r_parent)²` overrides `lateral_pitch` |
 | `lateral_pitch` | float | 0.0 | pitch lerp when Leonardo off: 0 = perpendicular, 1 = parallel to parent |
 | `lateral_init_speed` | float | 0.01 | initial speed magnitude of lateral child |
-| `base_radius` | float | 0.05 | seed `branch_radius`; must be ≤ `perception_radius` (ideally ≤ `0.5 × perception_radius`) |
+| `base_radius` | float | 0.05 | tip tube radius **in world units** (seed `branch_radius`, rendered as-is); must be ≤ `perception_radius` (ideally ≤ `0.5 × perception_radius`) so self-collide's 27-cell search covers contact |
 | `taper_decay` | float | 1.0 | per-bifurcation radius multiplier on lateral spawn (was 0.8 pre-Murray; set <1 to start laterals thinner and let Murray amplify) |
 | `self_collide_strength` | float | 1.0 | scales the self-collide force |
 | `self_collide_range` | float | 1.0 | multiplier on `r_me + r_other` — personal-space buffer (>1 = buffer, <1 = overlap allowed) |
@@ -515,7 +517,7 @@ Int fixed-point atomics are used only where several points genuinely write into 
 | `murray_enable` | int | 1 | Switch-gate for `murray_propagate` + `murray_finalize` |
 | `murray_exponent` | float | 2.0 | Murray's p: 2=da Vinci / pipe model (cross-section conservation), 3=Murray (hydrodynamic optimum) |
 | `allometric_enable` | int | 1 | Switch-gate for the `allometric` velocity-modifier kernel |
-| `allometric_k` | float | ~2.0 | scene-scaled; L_max = k × r^exp. Rough start: `step_size × 100 / base_radius^exp` |
+| `allometric_k` | float | ~2.0 | scene-scaled, unit `length^(1−exp)`; L_max = k × r^exp. Rough start: `step_size × 100 / base_radius^exp` |
 | `allometric_exponent` | float | 0.6667 | McMahon canonical; lower = more aggressive thin-branch stop |
 | `allometric_curve` | float | 2.0 | sharpness of growth-factor falloff as ratio approaches 1 |
 | `senescence_enable` | int | 0 | Switch-gate for the `senescence` velocity-modifier kernel |
