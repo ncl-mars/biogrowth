@@ -40,7 +40,7 @@ Scene control comes through two VDB buses: a **constraints bus** (avoid, surface
 Outside solver:
   seed ──────────┐
   attractors ────┤
-  constraints ───┼─→ SOP Solver (biogrowth) → tree_nodes → polypath → sweep → mesh
+  constraints ───┼─→ bg_solver → bg_output (output contract) → bg_surface (frames → sweep → UVs) → mesh
   collision ─────┘
 
 Inside solver (per frame):
