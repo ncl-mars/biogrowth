@@ -1,55 +1,56 @@
 # TODO
 
-> Per-rule documentation lives in [network.md](network.md) under "Biological rules". Per-feature plan docs are archived in `archive/` for historical reference. This file is a chronological landing log + pending work.
+Pending work only. Shipped features: [changelog.md](changelog.md). Per-rule reference: [network.md](network.md).
 
-## Landed (chronological)
+## Roadmap (in order)
 
-- **VDB constraints** (feature/vdb-constraints, 2026-04-19/20): avoid+collision fused into integrate; surface / density / photo as plugin contributors on the constraints bus. [archive/vdb-constraints.md](archive/vdb-constraints.md).
-- **Vigor** (feature/vigor, 2026-04-20): depth-cycled grid filter + pressure-gated lateral branching. [archive/vigor.md](archive/vigor.md).
-- **Self-collide** (feature/self-collide, 2026-04-20): per-tip 27-cell repulsion with bidirectional `parent_id` ancestor walk. [archive/self-collide.md](archive/self-collide.md).
-- **Sweep meshing** (feature/sweep-meshing, 2026-04-20): per-frame tube meshing outside solver. [archive/sweep-meshing.md](archive/sweep-meshing.md).
-- **Murray's rule** (feature/murray-rule, 2026-04-20): tips→root `r_parent = (Σ r_child^p)^(1/p)` propagation. Originally required stable-id machinery (later removed by split-streams). [archive/murray-rule.md](archive/murray-rule.md).
-- **Lateral start offset** (feature/lateral-offset, 2026-04-21): `offset_lateral_start` wrangle hides Y-junction seams; polypath + resample added to mesh chain.
-- **`force_acc` simplification + rename** (feature/acc-float3, 2026-04-22): plain float3 accumulator replaces int-atomic `acc_*` pattern (single-writer per point, no race). `att_*` kept on int-atomic since attract genuinely writes cross-point. Naming convention: `_acc` suffix = persistent per-point accumulator. Revival recipe for cross-point contributors: [acc-int-atomic-revival.md](acc-int-atomic-revival.md).
-- **Allometric length limit** (feature/allometric-length, 2026-04-22): McMahon `L_max = k × r^exp`. Originally a standalone cull kernel; later refactored to in-kernel velocity-zero inside integrate. [archive/allometric.md](archive/allometric.md).
-- **Phyllotaxis + per-node cap + Leonardo** (feature/phyllotaxis, 2026-04-23/24): golden-angle azimuth + force-balance pitch + `max_laterals_per_node` cap, four-mode toggle matrix.
-- **Reaction wood** (feature/reaction-wood, 2026-04-24): gravity-biased Murray contribution. [archive/reaction-wood.md](archive/reaction-wood.md).
-- **Apical dominance** (feature/apical-dominance, 2026-04-24): auxin-like child→parent suppression signal; first `att_*` int-atomic revival. [archive/apical-dominance.md](archive/apical-dominance.md).
-- **Branch autonomy** (feature/branch-autonomy, 2026-04-24): light-debt growth scaling fused into integrate; scalar `irradiance` VDB on constraints bus. [archive/branch-autonomy.md](archive/branch-autonomy.md).
-- **Split-streams refactor** (refactor/split-streams, 2026-04-25): tree_nodes and attractors run on separate streams inside the solver. Entire stable-id chain deleted; `parent_id` permanently valid as raw ptnum. ~1s/frame at 800k tree_nodes.
-- **Damage event bus** (feature/damage, 2026-04-26/27): `f@damage` orthogonal bus; `damage_field` (VDB-driven event source) + `damage_propagate` (parent → child max-with-decay) kernels; one-line consumer modulators in dominance, Murray, and integrate (tip growth-factor + light-credit drain). [archive/damage.md](archive/damage.md).
-- **Avoid extraction** (refactor/avoid-extraction, 2026-04-29): `avoid` lifted out of integrate into its own soft contributor on a dedicated `avoid_sdf` VDB; collision stays fused. [archive/avoid.md](archive/avoid.md).
-- **Velocity-modifier refactor** (refactor/velocity-modifiers, 2026-04-29): integrate split into force→v + chain of velocity modifiers (allometric, branch_autonomy, damage_growth) + apply (v→P + collision + writeback). Plug-in slot for future modifiers between integrate and apply.
-- **Senescence + arc_total_since_seed** (feature/senescence, 2026-04-29): per-lineage maturity rule — first new modifier in the slot. `f@arc_total_since_seed` accumulates cumulative path from root in apply.
+### 1. Portable include paths
+Every kernel does `#include "$HIP/scripts/ocl/include/biogrowth.cl"`, which breaks as soon as a scene lives in another project folder. Ship a Houdini package (`hou/packages/biogrowth.json`) that sets `BIOGROWTH=<repo>/hou` and prepends it to `HOUDINI_PATH`; switch every include to `$BIOGROWTH/scripts/ocl/include/...`. Smallest step, prerequisite for 2–4.
 
-## Later: arc_total_since_seed attribute
+### 2. Global simulation scale factor (mandatory)
+Radius laws break at small world sizes. Concretely, `murray_propagate` pushes `(int)(r^p × BG_MURRAY_SCALE + 0.5)`: at r = 0.5 mm, p = 2 → `2.5e-7 × 1e4` rounds to 0 → `murray_acc` stays 0 → finalize skips → parents pinned at spawn radius. Same family: SDF bands (`surface_band`, `avoid_range`), `1e-6` epsilons in kernels, VDB voxel sizes, allometric `k·r^exp`.
 
-Cumulative path length from root to each node — complements `arc_total_since_lateral` (which resets per segment) and `arc_since_spawn` (which resets per step). Init 0 on seed, accumulate per-frame in integrate, inherit on both tip extension and lateral spawn (no reset). Useful for age-like proxies, apical-dominance decay, depth/length-based thickness curves, or length-scaled variants of the per-node lateral cap.
+- **Scale-in / scale-out** wrapped around the solver (inside the HDA, see 3): transform seed + attractors + bus VDBs by `s`, run, invert at output (`P`, `branch_radius`, `velocity`). SDF VDB *values* need `× s` too — Transform SOP only rescales the grid transform (verify).
+- **Canonical unit = `base_radius`** (tip radius = 1), not the trunk. Murray only grows radii tips → root, so the tip is the smallest radius in the tree; anchoring there keeps every `r^p` well above the fixed-point quantum.
+- **Murray accumulator → float atomics** (`atomic_cmpxchg` add loop; contention = direct children ≤ ~5, negligible). Int32 fixed-point also overflows on the trunk at p = 3 once trunk/tip > ~60 (`60³ × 1e4 ≈ 2.1e9`). Scaling fixes the bottom end, float atomics fix both. Dominance is unitless — unchanged.
+- **Unit-bearing parms** (convert, or author in canonical units — see Decisions): lengths `step_size`, `perception_radius`, `kill_radius`, `base_radius`, `avoid_range`, `surface_band`, `surface_range`, `target_iso`, `senescence_max_arc`; speeds `max_speed`, `lateral_init_speed`; accelerations every `*_strength`; `allometric_k` (unit `length^(1−exp)`). Unitless: `damping`, exponents, curves, `taper_decay`, dominance, damage, light credit.
 
-## Later: second pass on biological realism
+### 3. HDA 1.0 — biogrowth in other projects
+- **Package** (from 1) auto-loads `hou/otls/` + includes in any project: one json pointer in the project's or user's `packages/`.
+- **`biogrowth::solver`** — setup + SOP Solver + scale in/out. Four inputs = seed / attractors / constraints bus / collision bus (today's contract). Solver spare parms move to the HDA interface; HDA presets per look (vine, root, tree).
+- **`biogrowth::mesh`** — polypath → resample → blur_radius → pscale → sweep (+ option from 6).
+- **`biogrowth::heightfield`** — see 4.
+- **Public API = attribute schema + bus VDB names.** Freeze naming before 1.0 — renaming after other projects depend on it breaks them. Candidates: `velocity → v`, `branch_radius → pscale` (kills `set_pscale`), shorter accumulator names.
+- **Dev / publish split.** Develop unlocked in `hou/biogrowth.hiplc`; publish = bump HDA version + Python shelf tool that dumps every snippet to `hou/scripts/{ocl,vex}/sop/` plus a `_network.md` node graph (`parm("snippet").eval()`, `inputs()`/`outputs()`, `parmTemplateGroup()`). Replaces hand-synced tracking copies (drifted, see Housekeeping) and gives new sessions a cold-start view without the .hip.
+- **Versioning.** Breaking schema change → new type version (`::2.0`); git tag on `develop` per release.
 
-Four remaining candidate rules in the Murray spirit — phyllotaxis (golden-angle laterals), Leonardo's branching-angle rule, reaction/compression wood, branch autonomy (self-pruning by light debt). Plus damage accumulator as an orthogonal event bus. Ranked and sketched in [biological-rules.md](biological-rules.md). Next recommended: phyllotaxis (cheapest visible gain — angle-pick in topology's lateral spawn) or dominance suppression (needs the int-atomic cross-point revival — see [acc-int-atomic-revival.md](acc-int-atomic-revival.md)).
+### 4. Heightfield driver
+Drive growth from terrain: roots/vines crawling on or under ground, terrain masks steering growth. Adapter HDA whose output is the existing buses — zero kernel change:
+- `height` → SDF in a VDB band around the terrain: `sdf = (P.y − h(x,z)) / sqrt(1 + |∇h|²)` (first-order distance, no polygon conversion). Routed to `surface_sdf` (crawl), `collision_sdf` (stay above / below ground — sign flip), `avoid_sdf`.
+- Mask layers → scalar VDBs extruded vertically with a height falloff: `density`, `irradiance`, `damage_field`, `avoid_weight`, `response_type`.
+- Seeds + attractors scattered from masks (attractors in a shell above or below the surface).
+- Later, if VDB memory bites on large terrains: sample the 2D height layer natively in-kernel (`#bind volume`) — exact surface, no 3D voxelization.
 
-## Later: branch seams / Y-junction holes
+Independent of 2–3: can be prototyped as a subnet in a scene now and HDA-ified later.
 
-`offset_lateral_start` (landed on `feature/lateral-offset`) hides the seams by tucking the lateral's first vertex inside the parent tube. Watertight meshing at junctions still requires a `sweep → VDB from Polygons → Convert VDB (high voxel res)` post-pass. Defer until direct-sweep cosmetics bite (glancing angles, alpha compositing, displacement).
+### 5. Collision hook — impulse damage + contact
+`apply`'s collision stage already computes `push`. Add `damage += impulse_gain × max(0, push − impulse_threshold)` — the last missing damage source (wall hits shed branches). Optionally write `f@contact` from the same hook to feed a thigmotropism velocity modifier (tendril wrap).
 
----
+### 6. Watertight Y-junctions
+Option on `biogrowth::mesh`: sweep → VDB from Polygons → Convert VDB (+ smooth). Hero renders only (cost scales with voxel res). Default stays direct sweep + `offset_lateral_start`.
 
-## Background: Houdini Project Snapshot Tool
+### 7. Mechanical era (downstream deformer)
+Gravity sag, wind, snow load on finished polylines — never inside the growth solver. Try Vellum Hair first (native; per-point stiffness from `branch_radius` + `birth_time`; root pinned) before a custom Cosserat / PBD solver. Design notes: [archive/biogrowth-plan.md](archive/biogrowth-plan.md#mechanical-deformation--downstream-pass-not-part-of-the-sca-solver).
 
-Shelf tool that dumps the full node network to disk so Claude can read the project without needing the .hip open. Needed eventually — would let future sessions start cold without me having to ask for every Temp file.
+## Housekeeping
+- **Tracking copies drifted.** `hou/scripts/ocl/sop/` misses `vdb_avoid`, `apply`, `allometric`, `senescence`, `branch_autonomy`, `damage_growth`; `biogrowth_integrate.cl` is still the pre-split fused version. Re-export now, or let the publish tool (3) do it.
+- `hou/scripts/ocl/include/vetiver.cl` is an empty stub (guard `__BIOGROWTH_E__`).
 
-### Output
-- One file per snippet node — VEX wrangles, OCL kernels, Python SOPs. Named by node path (e.g. `obj_geo1_solver_grid_count_kernelcode.cl`), written to `$HIP/scripts/dump/` or `.claude/dump/`.
-- `_network.md` — full graph: node name, type, connections, key non-snippet parms, ordered top-to-bottom.
+## Decisions pending
+- **Parm units** — canonical (presets portable across projects; user only sets `base_radius` in world units) vs world units (HDA converts each unit-bearing parm). Recommended: canonical.
+- **Attribute renames** before HDA 1.0 (see 3).
 
-### Python
-- `hou.node().parm("snippet").eval()` — reads any code snippet
-- `hou.node().outputs()` / `.inputs()` — connection graph
-- `hou.node().parmTemplateGroup()` — enumerate parms
-- Walk recursively from a root node
-
-### Usage
-- Run before a Claude session. Optionally commit the dump, or add `.claude/dump/` back to .gitignore and regenerate on demand.
-- Re-run when the network changes.
+## Later
+- Velocity modifiers for the slot between `integrate` and `apply`: wind drag, viscosity.
+- Streaming attractors: lift the `switchif1` frame-1 gate (animated attractor sources; dedup upstream of `merge_new_attractors`).
+- Out of scope: LIGNUM-style carbon balance (would replace Murray with a full allocation model).

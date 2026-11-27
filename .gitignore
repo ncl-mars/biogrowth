@@ -12,14 +12,23 @@ hou/*.hip.bak
 geo/
 assets/
 exports/
+output/
+blobs/
+meta/
 
 # DCC apps
 blend/
 nuke/
 comfy/
+adobe/
+davinci/
 
 # Temp
 .tmp/
+
+# Python
+.venv/
+__pycache__/
 
 # Large binary / cache formats
 *.bgeo
@@ -42,6 +51,7 @@ comfy/
 *.jpeg
 *.mp4
 *.mov
+*.blob
 
 # OS
 Thumbs.db
