@@ -56,8 +56,8 @@ Gravity sag, wind, snow load on finished polylines — never inside the growth s
 - `bg_output`: drop the empty `attractors` group carried from `split_attractors` (Group Delete after `strip_internal`).
 - `tree_passes` is two serial VEX loops over all points — move to OpenCL if it shows in the profiler at high node counts.
 
-## Decisions pending
-- **Parm units** — canonical (presets portable across projects; user only sets `base_radius` in world units) vs world units (HDA converts each unit-bearing parm). Recommended: canonical.
+## Decisions
+- **Parm units: canonical** (decided 2026-11-27). The user sets only `base_radius` in world units; every other length is relative to it, so presets work at any scene size. Implemented through `sim_scale` (item 1) inside `bg_solver`.
 
 ## Next rules (after HDA 1.0) — from [state-of-the-art.md](state-of-the-art.md)
 - **Self-shading → emergent self-pruning** (first). Today light is only authored, so it can't know where the tree's own branches are. Optional rule, multiplies authored light instead of replacing it (off = today's behaviour):
