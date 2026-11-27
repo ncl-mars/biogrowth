@@ -9,27 +9,36 @@ Scale *correctness* is fixed (Murray on float atomics, `branch_radius` in world 
 
 ### 2. HDA 1.0 — biogrowth in other projects
 - **Package** (landed, `hou/package/`): HDAs go in `hou/package/otls/` and load in any project with the package installed.
-- **`biogrowth::solver`** — setup + SOP Solver + scale in/out. Four inputs = seed / attractors / constraints bus / collision bus (today's contract). Solver spare parms move to the HDA interface; HDA presets per look (vine, root, tree).
-- **`biogrowth::mesh`** — polypath → resample → blur_radius → pscale → sweep (+ option from 5).
-- **`biogrowth::heightfield`** — see 3.
+- **Five HDAs, the SOP-solver pattern of MPM / FLIP / Vellum** (sources → objects → solver → surface), tab-menu labels "BioGrowth Seeds / Attractors / Objects / Solver / Surface" under a BioGrowth submenu:
+
+  | HDA | MPM / FLIP analogue | Contents |
+  |---|---|---|
+  | `bg_seeds` | MPM Source | `set_seed`; modes: points, from heightfield mask (see 3) |
+  | `bg_attractors` | MPM Source | scatter + `set_attractor`; **emission once / per frame** (replaces the `switchif` frame-1 gate, opens streaming attractors); from heightfield mask |
+  | `bg_objects` | MPM Collider / FLIP Collide | everything that steers, by **role menu**: collider (`collision_sdf` + `response_type`), avoid (`avoid_sdf` + `avoid_weight`), surface-follow (`surface_sdf`), density, light (`light_dir` + `irradiance`), damage (`damage_field`); **static / animated** toggle (static caches the VDB once — replaces the manual `F1_prevent_recompute_vdb` timeshift); role defaults: narrow band for colliders, wide band for avoid, voxel size tied to `step_size`; **from heightfield** mode (see 3) |
+  | `bg_solver` | MPM Solver | SOP Solver + split + output contract (`bg_output`: subtree passes, shading attributes, internal attributes stripped) + scale in/out; presets per look (vine, root, tree) |
+  | `bg_surface` | MPM Surface / Particle Fluid Surface | offset_lateral_start → polypath → resample → smooth → sweep → arc-length UVs; watertight option (see 5) |
+
+- **`bg_objects` removes the silent-failure class**: every VDB bind is `optional`, so a misnamed field today makes its rule a silent no-op. Artists pick a role; the HDA writes the names and companion fields.
+- **Three solver inputs**: seeds / attractors / objects. Users just merge `bg_objects` outputs; `bg_solver` sorts the VDBs by name onto the two internal buses (constraints, collision) and combines same-role fields — SDF union (min) for `*_sdf`, sum for `light_dir`, max for the scalar fields. Kernels unchanged; the bus separation stays internal.
 - **Public API = attribute schema + bus VDB names + shading attributes** (see "Shading attributes" below). Freeze naming before 1.0 — renaming after other projects depend on it breaks them. Candidates: `velocity → v`, `branch_radius → pscale` (kills `set_pscale`), shorter accumulator names.
 - **Dev / publish split.** Develop unlocked in `hou/biogrowth.hiplc`; publish = bump HDA version + Python shelf tool that dumps every snippet to `hou/scripts/{ocl,vex}/sop/` plus a `_network.md` node graph (`parm("snippet").eval()`, `inputs()`/`outputs()`, `parmTemplateGroup()`). Replaces hand-synced tracking copies (drifted, see Housekeeping) and gives new sessions a cold-start view without the .hip.
 - **Versioning.** Breaking schema change → new type version (`::2.0`); git tag on `develop` per release.
 
 ### 3. Heightfield driver
-Drive growth from terrain: roots/vines crawling on or under ground, terrain masks steering growth. Adapter HDA whose output is the existing buses — zero kernel change:
+Drive growth from terrain: roots/vines crawling on or under ground, terrain masks steering growth. A **"from heightfield" mode on `bg_objects`, `bg_seeds` and `bg_attractors`** (see 2), whose output is the existing fields — zero kernel change:
 - `height` → SDF in a VDB band around the terrain: `sdf = (P.y − h(x,z)) / sqrt(1 + |∇h|²)` (first-order distance, no polygon conversion). Routed to `surface_sdf` (crawl), `collision_sdf` (stay above / below ground — sign flip), `avoid_sdf`.
 - Mask layers → scalar VDBs extruded vertically with a height falloff: `density`, `irradiance`, `damage_field`, `avoid_weight`, `response_type`.
 - Seeds + attractors scattered from masks (attractors in a shell above or below the surface).
 - Later, if VDB memory bites on large terrains: sample the 2D height layer natively in-kernel (`#bind volume`) — exact surface, no 3D voxelization.
 
-Independent of 1–2: can be prototyped as a subnet in a scene now and HDA-ified later.
+Can be prototyped as a subnet in a scene now and folded into the HDAs' modes later.
 
 ### 4. Collision hook — impulse damage + contact
 `apply`'s collision stage already computes `push`. Add `damage += impulse_gain × max(0, push − impulse_threshold)` — the last missing damage source (wall hits shed branches). Optionally write `f@contact` from the same hook to feed a thigmotropism velocity modifier (tendril wrap).
 
 ### 5. Watertight Y-junctions
-Option on `biogrowth::mesh`: sweep → VDB from Polygons → Convert VDB (+ smooth). Hero renders only (cost scales with voxel res). Default stays direct sweep + `offset_lateral_start`.
+Option on `bg_surface`: sweep → VDB from Polygons → Convert VDB (+ smooth). Hero renders only (cost scales with voxel res). Default stays direct sweep + `offset_lateral_start`.
 
 ### 6. Mechanical era (downstream deformer)
 Gravity sag, wind, snow load on finished polylines — never inside the growth solver. Try Vellum Hair first (native; per-point stiffness from `branch_radius` + `birth_time`; root pinned) before a custom Cosserat / PBD solver. Design notes: [archive/biogrowth-plan.md](archive/biogrowth-plan.md#mechanical-deformation--downstream-pass-not-part-of-the-sca-solver).
