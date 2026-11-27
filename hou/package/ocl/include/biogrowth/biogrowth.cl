@@ -10,6 +10,14 @@ inline float3 bg_safe_normalize(float3 v) {
 }
 
 // ---------------------------------------------------------------------------
+// Clamp a vector's length to max_len, keeping its direction (velocity clamp).
+// ---------------------------------------------------------------------------
+inline float3 bg_limit(float3 v, float max_len) {
+    float sp = length(v);
+    return v * fmin(1.0f, max_len / (sp + 1e-12f));
+}
+
+// ---------------------------------------------------------------------------
 // Uniform grid helpers
 // cell_size = perception_radius
 // Neighbor search is always +-1 in each dim (27 cells), covers any radius <= cell_size

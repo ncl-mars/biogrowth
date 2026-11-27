@@ -474,7 +474,7 @@ Every contributor (attract + shared) must:
    - `attract` → `att_*` + `att_count` (averaged in integrate).
    - All others → shared `v@force_acc` (raw vector sum; each contributor's strength is its own knob; single-writer-per-point so plain `@force_acc.set(@force_acc + force)`).
 
-Cross-point atomics are used only where several points genuinely write into the same slot. Two flavours, helpers in `biogrowth.cl`:
+Cross-point atomics are used only where several points genuinely write into the same slot. Two flavours, helpers in `biogrowth.cl` (package include `<biogrowth/biogrowth.cl>`, file `hou/package/ocl/include/biogrowth/biogrowth.cl`):
 - **Int fixed-point** where values are bounded and contention can be high: `att_*` (`BG_DIR_SCALE = 1e4`, many attractors racing on one node — int32 max ≈ 214k unit-vectors per axis), `dominance_acc` (`BG_DOMINANCE_SCALE`, unitless signal). Recipe: [archive/acc-int-atomic-revival.md](archive/acc-int-atomic-revival.md).
 - **Float CAS** (`bg_atomic_add_float`) where values span orders of magnitude and only a few writers share a slot: `murray_acc` (children → parent).
 

@@ -122,10 +122,10 @@ GPU space colonization in a Houdini SOP Solver (OpenCL). Tips integrate under ph
 **Gaps vs the state of the art:**
 - **Self-shading.** Crowns don't self-organize by their own shade as in Pałubicki 2009 / The Grove, so there is no emergent self-pruning. Fits the existing kernels as an optional rule feeding branch autonomy: splat occupancy → propagate along the light direction (Kohek & Strnad did it in OpenCL) → multiply authored irradiance.
 - **Shading outputs.** GrowInfinite exports growth-based UVs and displacement, Natsura branch thickness and strain maps. BioGrowth carries age, order, radius, distances, damage, vitality, but they aren't normalized, time-stable or documented as a render contract.
-- **Climbing.** Surface-follow pulls tips to an iso-level; there is no adhesion / attachment model (Hädrich 2017) or tendril contact response (roadmap 5).
-- **Packaging and presets** — Natsura and The Grove ship species presets; BioGrowth has ~60 parameters, no presets, no HDA (roadmap 2–3).
-- **Meshing** — sweep with seam workaround; strand-based and VDB approaches exist (roadmap 6).
-- **Soil for roots** — Rhizomorph-style resource gradients; maps naturally onto the `density` bus and the heightfield driver (roadmap 4).
+- **Climbing.** Surface-follow pulls tips to an iso-level; there is no adhesion / attachment model (Hädrich 2017) or tendril contact response (roadmap 4).
+- **Packaging and presets** — Natsura and The Grove ship species presets; BioGrowth has ~60 parameters, no presets, no HDA (roadmap 1–2).
+- **Meshing** — sweep with seam workaround; strand-based and VDB approaches exist (roadmap 5).
+- **Soil for roots** — Rhizomorph-style resource gradients; maps naturally onto the `density` bus and the heightfield driver (roadmap 3).
 
 ---
 

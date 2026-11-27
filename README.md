@@ -81,13 +81,55 @@ doc/
 
 ```
 hou/
-  biogrowth.hiplc                  Main scene
-  scripts/ocl/include/biogrowth.cl Shared OpenCL helpers (grid, atomics, safe-normalize) — included at compile time
-  scripts/ocl/sop/biogrowth_*.cl   Copies of the OpenCL node snippets
-  scripts/vex/sop/biogrowth_*.vfl  Copies of the VEX wrangle snippets
+  biogrowth.hiplc                          Main scene
+  package/                                 Houdini package root (goes on HOUDINI_PATH)
+    biogrowth.json                         Package file template
+    ocl/include/biogrowth/biogrowth.cl     Shared OpenCL helpers (grid, atomics, clamp) — #include <biogrowth/biogrowth.cl>
+  scripts/ocl/sop/biogrowth_*.cl           Copies of the OpenCL node snippets
+  scripts/vex/sop/biogrowth_*.vfl          Copies of the VEX wrangle snippets
 ```
 
-The running code lives in node snippets inside the `.hiplc`. The files under `scripts/ocl/sop/` and `scripts/vex/sop/` are copies for review and version control; Houdini never loads them. Only `scripts/ocl/include/` is compiled in.
+The running code lives in node snippets inside the `.hiplc`. The files under `scripts/ocl/sop/` and `scripts/vex/sop/` are copies for review and version control; Houdini never loads them. Only the package's `ocl/include/` is compiled in.
+
+## Houdini package
+
+BioGrowth ships as a [Houdini package](https://www.sidefx.com/docs/houdini/ref/plugins.html): `hou/package/` is added to `HOUDINI_PATH`, so kernels in any project can `#include <biogrowth/biogrowth.cl>`.
+
+**What it changes.** Nothing in the Houdini install. One small JSON file in your user preferences sets one environment variable (`BIOGROWTH`) and appends one folder to `HOUDINI_PATH`; Houdini's own paths are untouched. The folder only holds `ocl/include/biogrowth/` — no startup scripts, no shelf tools, nothing executed at launch. Scenes that don't include `<biogrowth/biogrowth.cl>` never read it.
+
+### Install
+
+1. Copy `hou/package/biogrowth.json` into your user packages folder, e.g. `%APPDATA%/SideFX/houdini22.0/packages/` (create `packages/` if missing).
+2. In the copied file, set `BIOGROWTH` to where `hou/package` lives on this machine (forward slashes).
+3. Restart Houdini — packages load at startup only.
+
+```bash
+mkdir -p "$APPDATA/SideFX/houdini22.0/packages" && cp hou/package/biogrowth.json "$APPDATA/SideFX/houdini22.0/packages/"
+```
+
+**Check it loaded** (Python Shell): `hou.getenv("BIOGROWTH")` prints the package path, and it appears in `hou.houdiniPath()`.
+
+**Try without installing** — one session, nothing written to your preferences:
+
+```bash
+HOUDINI_PACKAGE_DIR="D:/Spec/BioGrowth/hou/package" "/c/Program Files/Side Effects Software/Houdini 22.0.368/bin/houdini.exe"
+```
+
+### Uninstall / rollback
+
+Delete `biogrowth.json` from the packages folder and restart Houdini — you are exactly back to before. Scenes using BioGrowth will then fail to compile their kernels (include not found); nothing else is affected.
+
+```bash
+rm "$APPDATA/SideFX/houdini22.0/packages/biogrowth.json"
+```
+
+### Troubleshooting
+
+- **`'biogrowth/biogrowth.cl' file not found`** — the package isn't loaded: check `hou.getenv("BIOGROWTH")`; if empty, the JSON isn't in the packages folder of *this* Houdini version, or Houdini wasn't restarted. If set, check the path points at the folder that contains `ocl/`.
+- **Error still shows the old `$HIP/...` include after editing kernels** — stale: edits inside the SOP Solver don't dirty its cache. Press *Reset Simulation* on the solver (or reopen the scene).
+- **Package silently ignored** — validate the JSON (`python -m json.tool biogrowth.json`); start Houdini with `HOUDINI_PACKAGE_VERBOSE=1` to print package loading messages to the console.
+- **New Houdini version** — user preferences are per version (`houdini22.0`, `houdini22.5`, …): copy the JSON into the new version's `packages/` folder.
+- **Moved the repo / another machine or render farm** — install the JSON there and update `BIOGROWTH` to the local path.
 
 ## Status
 
