@@ -526,49 +526,108 @@ Cross-point atomics are used only where several points genuinely write into the 
 
 ---
 
-## Solver spare parms
+## Solver parameters
 
-| Parm | Type | Default | Notes |
+On `bg_solver` (the Solver SOP), in panel order. **Canonical units:** `base_radius` is the tip radius in world units and the only world-unit parameter; lengths, speeds and strengths are expressed in tip radii, so one preset works at any scene size. Inner readers convert back to world values (`ch("../../../x") * ch("../../../base_radius")`), so geometry and VDBs stay in world units. Unit column: **world** = scene units; × r = multiplied by `base_radius` for the world value; — = unitless. Scene values from `hou/biogrowth.hiplc` (2026-11-27).
+
+| Parm | Unit | Scene value | Notes |
 |---|---|---|---|
-| `step_size` | float | 0.2 | topology rhythm (arc-length threshold) |
-| `perception_radius` | float | (project) | attract search + grid cell size |
-| `kill_radius` | float | 0.05 | attractor proximity-kill radius |
-| `attract_strength` | float | 1.0 | scales attract's force on its winner |
-| `damping` | float | 2.0 | `(1 - damping*dt)` — must be < 1/dt |
-| `max_speed` | float | `2 × step_size / dt` | velocity clamp; must be ≥ step_size/dt |
-| `tropism` | float3 | `{0,-1,0}` | built-in tropism direction |
-| `tropism_strength` | float | 0.0 | off by default; turn up for biased growth |
-| `child_velocity_inherit` | float | 0.5 | `child.v = parent.v × this` on spawn |
-| `vigor_filter_enable` | int | 1 | toggle depth-cycled grid filter in grid_count/grid_scatter |
-| `vigor_depth_cap` | int | 2 | max period exponent; depth ≥ cap → every `2^cap` frames |
-| `vigor_phase_stride` | int | 1 | phase stagger; frame offset = `split_depth × this` |
-| `lateral_base_threshold` | float | 0.5 | `lateral_pressure` required at depth 0 to sprout a lateral (was `vigor_base_threshold`) |
-| `vigor_penalty` | float | 1.0 | threshold growth per depth: `base × (1 + d × penalty)` |
-| `max_laterals_per_node` | int | 4 | per-node cap on `lateral_count`; saturated nodes stop spawning regardless of pressure |
-| `phyllo_enable` | int | 0 | golden-angle azimuth rotation on lateral spawn direction |
-| `phyllo_angle` | float | 137.5 | azimuth rotation per successive lateral on same axis |
-| `leonardo_enable` | int | 0 | Leonardo pitch: `cos(θ) = (r_lat / r_parent)²` overrides `lateral_pitch` |
-| `lateral_pitch` | float | 0.0 | pitch lerp when Leonardo off: 0 = perpendicular, 1 = parallel to parent |
-| `lateral_init_speed` | float | 0.01 | initial speed magnitude of lateral child |
-| `base_radius` | float | 0.05 | tip tube radius **in world units** (seed `pscale`, rendered as-is); must be ≤ `perception_radius` (ideally ≤ `0.5 × perception_radius`) so self-collide's 27-cell search covers contact |
-| `taper_decay` | float | 1.0 | per-bifurcation radius multiplier on lateral spawn (was 0.8 pre-Murray; set <1 to start laterals thinner and let Murray amplify) |
-| `self_collide_strength` | float | 1.0 | scales the self-collide force |
-| `self_collide_range` | float | 1.0 | multiplier on `r_me + r_other` — personal-space buffer (>1 = buffer, <1 = overlap allowed) |
-| `ancestor_hops` | int | 4 | bidirectional `parent_id` walk depth for ancestor exclusion |
-| `collision_snap_enable` | int | 0 | Switch-gate for `interior_collision_snap` (Physics → Collisions) |
-| `murray_enable` | int | 1 | Switch-gate for `murray_propagate` + `murray_finalize` |
-| `murray_exponent` | float | 2.0 | Murray's p: 2=da Vinci / pipe model (cross-section conservation), 3=Murray (hydrodynamic optimum) |
-| `allometric_enable` | int | 1 | Switch-gate for the `allometric` velocity-modifier kernel |
-| `allometric_k` | float | ~2.0 | scene-scaled, unit `length^(1−exp)`; L_max = k × r^exp. Rough start: `step_size × 100 / base_radius^exp` |
-| `allometric_exponent` | float | 0.6667 | McMahon canonical; lower = more aggressive thin-branch stop |
-| `allometric_curve` | float | 2.0 | sharpness of growth-factor falloff as ratio approaches 1 |
-| `senescence_enable` | int | 0 | Switch-gate for the `senescence` velocity-modifier kernel |
-| `senescence_max_arc` | float | 10.0 | scene-scaled; cumulative path-from-seed at which growth fully arrests |
-| `senescence_curve` | float | 2.0 | sharpness of growth-factor falloff |
-| `reaction_wood_enable` | int | 0 | gravity-biased Murray contribution in `murray_propagate` |
-| `reaction_k` | float | 0.3 | strength of reaction-wood bias; `mult = 1 + k × max(0, -dot(axis, up))` |
-| `dominance_enable` | int | 1 | Switch-gate for `dominance_step` + `dominance_finalize` |
-| `dominance_strength` | float | 1.0 | per-frame tip emission of dominance signal |
-| `dominance_decay` | float | 0.7 | per-hop attenuation as signal walks toward root |
-| `dominance_k` | float | 1.0 | topology consumer multiplier; scales threshold bump from dominance |
-| `vigor_enable` / `self_collide_enable` / `surface_enable` / `density_enable` / `photo_enable` | int | per-feature | Switch-gates for optional subsystems (bypass node when 0) |
+| **Sim** | | | |
+| **Growth** | | | |
+| **Grid** | | | |
+| `cell_size` | × r | 160 | uniform-grid cell size; keep ≥ `perception_radius` (27-cell search) |
+| `perception_radius` | × r | 80 | attractor search radius |
+| `step_size` | × r | 4 | arc length between spawned nodes (segment length) |
+| `kill_radius` | × r | 16 | attractor removal distance |
+| **Shape** | | | |
+| `base_radius` | **world** | 0.0003125 | tip tube radius in world units — **the canonical unit**; keep ≤ ½ `perception_radius` in effect (canonical `perception_radius` ≥ 2) |
+| `taper_decay` | — | 0.8 | lateral birth radius = `base_radius × taper_decay` |
+| `max_laterals_per_node` | — | 3 | cap on laterals per node |
+| `lateral_base_threshold` | × r | 1600 | accumulated pull needed to sprout a lateral at depth 0 |
+| **Senescence** | | | |
+| `senescence_enable` | toggle | on | Switch-gate `senescence` |
+| `senescence_max_arc` | × r | 32000 | lineage length from the seed at which growth arrests |
+| `senescence_curve` | — | 2 | falloff sharpness |
+| **Vigor** | | | |
+| `vigor_filter_enable` | toggle | on | depth-cycled grid filter (`grid_count` / `grid_scatter`) |
+| `vigor_depth_cap` | — | 2 | depth ≥ cap joins the grid every `2^cap` frames |
+| `vigor_phase_stride` | — | 1 | phase stagger per depth |
+| `vigor_penalty` | — | 0.5 | threshold growth per depth: `base × (1 + d × penalty)` |
+| **Apical Dominance** | | | |
+| `dominance_enable` | toggle | on | Switch-gate `dominance_step` + `dominance_finalize` |
+| `dominance_strength` | — | 2 | tip emission per frame |
+| `dominance_k` | — | 1 | lateral-threshold multiplier from dominance |
+| `dominance_decay` | — | 0.99 | per-hop attenuation toward the root |
+| **Murray** | | | |
+| `murray_enable` | toggle | on | Switch-gate `murray_propagate` + `murray_finalize` |
+| `murray_exponent` | — | 2 | 2 = pipe model, 3 = Murray |
+| `murray_reaction_enable` | toggle | off | reaction wood (gravity-biased Murray) |
+| `murray_reaction_k` | — | 0.3 | reaction-wood bias: `1 + k × max(0, −dot(axis, up))` |
+| `murray_reaction_up` | — | 0 1 0 | up axis for reaction wood |
+| **Phyllotaxis / Leonardo** | | | |
+| `leonardo_enable` | toggle | on | pitch from `cos θ = (r_lat / r_parent)²` |
+| `phyllo_enable` | toggle | off | golden-angle azimuth rotation of laterals |
+| `phyllo_angle` | — | 68.75 | azimuth step per lateral (degrees) |
+| `lateral_pitch` | — | 0.3 | pitch lerp when Leonardo is off: 0 perpendicular, 1 parallel |
+| `lateral_speed_init` | × r | 1600 | initial speed of a lateral child |
+| **Allometric** | | | |
+| `allometric_enable` | toggle | on | Switch-gate `allometric` |
+| `allometric_k` | × r^(1−exp) | 343.899 | `L_max = k × radius^exp`, lengths in tip radii |
+| `allometric_exponent` | — | 0.667 | McMahon: 0.667 |
+| `allometric_curve` | — | 0.75 | falloff sharpness |
+| **Branch Autonomy** | | | |
+| `branch_autonomy_enable` | toggle | off | Switch-gate `branch_autonomy` (light debt) |
+| `light_credit_grace` | — | 0.05 | initial light credit |
+| `light_credit_decay` | — | 10 | credit decay rate (per second) |
+| `light_credit_mortality` | — | 0.005 | credit below which tips stall |
+| `light_credit_intake_gain` | — | 1 | credit intake per unit `irradiance` |
+| `light_credit_curve` | — | 2 | falloff sharpness |
+| **Damages** | | | |
+| `damage_enable` | toggle | off | master switch for damage consumers |
+| `damage_intake_drain` | — | 2 | light-credit drain per unit damage |
+| `damage_field_enable` | toggle | on | Switch-gate `damage_field` |
+| `damage_field_gain` | — | 0.5 | accumulation gain from the `damage_field` VDB |
+| `damage_field_threshold` | — | 0.1 | field value below which nothing accumulates |
+| `damage_propagate_enable` | toggle | on | Switch-gate `damage_propagate` |
+| `damage_propagate_decay` | — | 0.5 | parent → child decay |
+| **Physics** | | | |
+| **Integrator** | | | |
+| `max_speed` | × r | 160 | velocity clamp; ≥ `step_size / dt` or topology never spawns |
+| `damping` | — | 1 | `v × (1 − damping·dt)`; keep < 1/dt |
+| **Attractors** | | | |
+| `attract_strength` | × r | 1600 | attract force on the winning node |
+| `child_velocity_inherit` | — | 1 | `child.v = parent.v × this` on spawn |
+| **Tropism (built-in)** | | | |
+| `tropism` | — | 0 -1 0 | built-in tropism direction |
+| `tropism_strength` | × r | 640 | built-in tropism force |
+| **Collisions** | | | |
+| `collision_enable` | toggle | off | collision in `apply` |
+| `collision_snap_enable` | toggle | off | Switch-gate `interior_collision_snap` |
+| `surface_band` | × r | 0 | extra clearance from the collider, on top of the tube radius |
+| `friction` | — | 0.3 | slide response |
+| `restitution` | — | 0.5 | rebound response |
+| **Constraints** | | | |
+| **Avoid** | | | |
+| `avoid_enable` | toggle | on | Switch-gate `avoid` |
+| `avoid_range` | × r | 800 | distance from `avoid_sdf` where steering starts |
+| `avoid_strength` | × r | 3200 | avoid force |
+| **Self Collisions** | | | |
+| `self_collide_enable` | toggle | on | Switch-gate `self_collide` |
+| `ancestor_hops` | — | 6 | kin excluded from self-collide (hops each way) |
+| `self_collide_range` | — | 0.4 | contact buffer, × `(r_me + r_other)` |
+| `self_collide_strength` | × r | 1600 | repulsion force |
+| **Surface Project** | | | |
+| `surface_enable` | toggle | off | Switch-gate `surface` |
+| `surface_strength` | × r | 320 | pull toward the `surface_sdf` iso-level |
+| `surface_range` | × r | 80 | falloff distance |
+| `target_iso` | × r | 0 | iso-level offset from the surface |
+| **Density** | | | |
+| `density_enable` | toggle | off | Switch-gate `density` |
+| `density_strength` | × r | 800 | up-gradient force |
+| `density_threshold` | — | 0 | field value where the force starts |
+| `density_range` | — | 1 | ramp width above the threshold (field units) |
+| `density_gradient_weight` | — | 1 | blend: unit direction (0) ↔ raw gradient magnitude (1) |
+| `density_reference_mag` | ÷ r | 0.0015625 | gradient-magnitude normalizer |
+| **Photo** | | | |
+| `photo_enable` | toggle | off | Switch-gate `photo` |
+| `photo_strength` | × r | 1600 | force along `light_dir` |
