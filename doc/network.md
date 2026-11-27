@@ -490,18 +490,19 @@ What `bg_output` (after `split_attractors`, future `bg_solver` HDA output) deliv
 | `dist_root` | float | distance from the root along the tree (continuous across junctions) |
 | `dist_branch` | float | distance from the branch start |
 | `dist_to_tip` | float | distance to the nearest tip downstream — fresh-growth gradients |
-| `growth_rate` | float | average speed while the node was a tip (tips: current speed) — vitality, bark stretch |
+| `growth_rate` | float | average speed while the node was a tip (tips: current speed) — bark stretch |
+| `vitality` | float | `growth_rate / max_speed` (the solver's speed clamp — natural 0–1) |
 | `damage`, `light_credit`, `dominance` | float | rule state (event bus, light debt, apical suppression) |
-| `dead` | float | `max(damage, light starvation)` — dead-wood mask |
+| `dead` | float | `max(damage, light starvation)` — dead-wood mask, 0–1 |
 | `is_tip`, `is_lateral_start` | int | flags (kernels can't bind groups) |
-| `age01`, `depth01`, `radius01`, `dist_root01`, `dist_to_tip01`, `growth_rate01` | float | 0–1 versions |
 | groups `tip`, `lateral_start` | — | same as the flags, for selection |
+| detail `max_age`, `max_depth`, `max_pscale`, `max_dist_root`, `max_dist_to_tip` | float / int | per-frame maxima over the tree |
 
-**Stability over time.** Frozen nodes keep their values frame to frame, so shading doesn't swim as the tree grows. The 0–1 versions divide by **fixed ranges** (`bg_output` parms `range_age` = shot length, `range_depth`, `range_radius`, `range_dist_root`, `range_dist_to_tip`; `growth_rate01` by the solver's `max_speed`) — never by a per-frame max, which would make every value drift as the tree grows.
+**Raw units, no look decisions.** Attributes are in seconds, world units and counts — stable (frozen nodes keep their values frame to frame), parameter-free, and meaningful in any scene. Normalization is a look choice and belongs to the shader: divide by the detail max for "relative to the current tree" (it drifts as the tree grows — newest tip 0, seed 1), or by your own constant for an absolute look (e.g. wood fully mature after N seconds). Detail attributes reach Karma as constant primvars. Only quantities with a natural ceiling are delivered as 0–1 (`vitality`, `dead`).
 
 **How it's computed** (outside the solver, no re-sim needed):
 - `tree_passes` (detail wrangle) — topology only appends, so a parent always has a lower ptnum than its children: one forward loop gives `branch_id`; one backward loop gives `dist_to_tip` and each parent's freeze time (= birth of its mainline child), hence `growth_rate = segment length / (freeze − birth)`.
-- `contract` (point wrangle) — `id`, `age`, distances, 0–1 versions, `dead`, groups.
+- `contract` (point wrangle) — `id`, `age`, distances, `vitality`, `dead`, groups; maxima via `setdetailattrib(…, "max")`.
 - `strip_internal` — removes `att_*`, `force`, `murray_acc`, `dominance_acc`, `lateral_pressure`, `last_att_force`, `phyllo_index`, `lateral_count`, `arc_*`, `is_tree_node`, `is_attractor`, `active`, `closest_node`.
 
 **`v` and instancing.** Houdini's instancing rules (Copy to Points, Sweep with transform attributes) orient by `N`, falling back to `v`. Interior nodes have `v = 0` — always provide `N` (e.g. Orientation Along Curve) before instancing or sweeping, as `bg_surface` does.
