@@ -133,7 +133,7 @@ rm "$APPDATA/SideFX/houdini22.0/packages/biogrowth.json"
 
 ## Status
 
-All rules above are landed on `develop`. Next: global scale factor, HDA packaging for use in other projects, heightfield-driven growth — see [doc/todo.md](doc/todo.md).
+All rules above are landed on `develop`, with a public output contract for shading. Next: canonical units, heightfield-driven growth (roots following terrain), a single objects input, use in other projects (Import / Publish), a full render setup — see [doc/todo.md](doc/todo.md).
 
 ## Requirements
 

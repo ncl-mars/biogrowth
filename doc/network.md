@@ -473,7 +473,7 @@ Per-frame tube meshing outside the solver: `offset_lateral_start â†’ polypath â†
 
 ## Output contract (public)
 
-What `bg_output` (after `split_attractors`, future `bg_solver` HDA output) delivers on the tree points. This is the public API: internal attributes above may change, these names don't. Aligned on Houdini solver conventions; built for technical artists who shade it themselves.
+What `bg_output` (after `split_attractors`) delivers on the tree points. This is the public API: internal attributes above may change, these names don't. Aligned on Houdini solver conventions; built for technical artists who shade it themselves.
 
 | Attribute | Type | Meaning |
 |---|---|---|

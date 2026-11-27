@@ -7,7 +7,7 @@ Survey as of **2026-11-27**: production tools (Houdini and beyond) and research,
 - **Tree generation is a crowded, funded market.** Natsura (Houdini, early access), The Grove (Blender + Houdini), SpeedTree and the free SideFX Labs tools already cover species, foliage, game export and parametric trees. BioGrowth should not compete there: it has no leaves, no species library, no engine export.
 - **"Growth as the shot" is much less served.** The Grove records year-by-year timelapses; SpeedTree fakes growth by animating a finished tree; Natsura simulates growth but its pages do not mention per-frame animation export. We found no tool that runs a per-frame, physics-integrated growth simulation on the GPU, steered by VDB fields and colliders, inside Houdini.
 - **Space colonization on the GPU is not new in itself** — there is an OpenCL self-organizing-tree paper from 2015 and compute-shader tutorials — so don't claim "first GPU SCA". The defensible claim is the *combination*: GPU scale + tip physics + a broad biology rule set + field / collider art direction + roots, in one Houdini solver.
-- **Verdict: worth continuing — as an art-directable growth-FX engine** (vines, roots, organic networks on and around designed objects and terrain), not as a tree generator. The roadmap (portability → scale factor → HDA → heightfield) fits that position.
+- **Verdict: worth continuing — as an art-directable growth-FX engine** (vines, roots, organic networks on and around designed objects and terrain), not as a tree generator. The roadmap (portable package, scale robustness, canonical units, render setup, heightfield) fits that position.
 - **Self-shading is the main biology gap.** The Grove and Pałubicki-style models compute light from the tree's own foliage, which drives self-pruning; BioGrowth only reads authored light. Planned as an optional rule that multiplies authored light, after the portability work.
 - **Shading outputs matter for the audience** — technical artists who shade it themselves: competitors export growth-based UVs, thickness and strain maps, while BioGrowth carries rich internal state but no documented shading contract yet.
 
@@ -122,19 +122,19 @@ GPU space colonization in a Houdini SOP Solver (OpenCL). Tips integrate under ph
 **Gaps vs the state of the art:**
 - **Self-shading.** Crowns don't self-organize by their own shade as in Pałubicki 2009 / The Grove, so there is no emergent self-pruning. Fits the existing kernels as an optional rule feeding branch autonomy: splat occupancy → propagate along the light direction (Kohek & Strnad did it in OpenCL) → multiply authored irradiance.
 - **Shading outputs.** GrowInfinite exports growth-based UVs and displacement, Natsura branch thickness and strain maps. BioGrowth carries age, order, radius, distances, damage, vitality, but they aren't normalized, time-stable or documented as a render contract.
-- **Climbing.** Surface-follow pulls tips to an iso-level; there is no adhesion / attachment model (Hädrich 2017) or tendril contact response (roadmap 4).
-- **Packaging and presets** — Natsura and The Grove ship species presets; BioGrowth has ~60 parameters, no presets, no HDA (roadmap 1–2).
-- **Meshing** — sweep with seam workaround; strand-based and VDB approaches exist (roadmap 5).
-- **Soil for roots** — Rhizomorph-style resource gradients; maps naturally onto the `density` bus and the heightfield driver (roadmap 3).
+- **Climbing.** Surface-follow pulls tips to an iso-level; there is no adhesion / attachment model (Hädrich 2017) or tendril contact response (collision hook in [todo.md](todo.md)).
+- **Packaging and presets** — Natsura and The Grove ship species presets; BioGrowth has ~60 parameters and no presets yet (canonical units make presets portable; HDAs later).
+- **Meshing** — sweep with seam workaround; strand-based and VDB approaches exist (watertight junctions in [todo.md](todo.md)).
+- **Soil for roots** — Rhizomorph-style resource gradients; maps naturally onto the `density` field and the heightfield driver.
 
 ---
 
 ## 6. Recommendations
 
 1. **Keep developing, positioned as a growth-FX engine** for animation: vines, roots and organic networks growing on and around designed objects and terrain. Avoid feature-chasing the tree generators.
-2. **Roadmap order holds**: portability (include paths, scale factor, HDA) first — it is what turns proven production use into reuse. The heightfield driver directly serves the roots / terrain niche.
-3. **Ship a shading output contract with HDA 1.0**: normalized, time-stable attributes (age, order, radius, distance from root / to tip, branch id, vitality, arc-length UVs) — the audience shades it themselves.
-4. **Add to the roadmap, after the HDA:**
+2. **Portability first** — package, scale robustness, canonical units, use across projects: it is what turns proven production use into reuse. HDAs come once the interface is stable. The heightfield driver directly serves the roots / terrain niche.
+3. **Ship a shading output contract** (done): time-stable attributes in raw units (age, order, radius, distance from root / to tip, branch id, vitality, dead, arc-length UVs) — the audience shades it themselves.
+4. **Add to the roadmap, after the render setup:**
    - **Self-shading** — optional, multiplies authored light; drives emergent self-pruning through branch autonomy (Pałubicki 2009; Kohek & Strnad 2015).
    - **Climbing adhesion** — attach / detach behaviour on surfaces, combined with the planned contact hook (Hädrich 2017).
    - **Soil resources for roots** — resource-gradient VDBs via the heightfield driver (Rhizomorph 2023).
