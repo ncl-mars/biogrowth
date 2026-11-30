@@ -50,6 +50,7 @@ Tree nodes keep their point numbers for life: the solver only appends.
 | [doc/guide.md](doc/guide.md) | **User guide** — using BioGrowth in a scene |
 | [doc/network.md](doc/network.md) | Technical reference — every kernel, the biological rules, attribute schema, output contract, full parameter table |
 | [doc/state-of-the-art.md](doc/state-of-the-art.md) | Growth tools and research compared with BioGrowth |
+| [doc/mpm-pattern.md](doc/mpm-pattern.md) | How SideFX builds the MPM solver family, and how BioGrowth maps onto it |
 | [doc/todo.md](doc/todo.md) | Roadmap |
 | [doc/changelog.md](doc/changelog.md) | One line per landed feature |
 | [doc/archive/](doc/archive/) | Original per-feature plans and retired mechanisms |
