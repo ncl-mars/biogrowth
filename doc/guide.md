@@ -70,7 +70,7 @@ The lab scene runs in metres on the default 1 km heightfield: `base_radius` 0.78
 
 ## 4. Seeds
 
-`bg_seeds` takes points and turns each into a seed: a growing tip with radius `base_radius` (read from the solver through its `sim_path` parameter). In the lab, `root_pt` is an Add SOP with three points. Seeds are read once, on the first frame.
+Any points on solver input 0 become seeds: on the first frame the solver turns each into a growing tip with radius `base_radius`. Sources only place points — the solver owns its state (the MPM pattern), so a scatter, a curve's points or a cache can feed it directly. `bg_seeds` is the seed source slot: it passes its points through today, and is where seed placement and properties land (seeds from a map, start frames — planned). In the lab, `root_pt` is an Add SOP with three points.
 
 Put seeds where growth starts — on a surface, at a trunk base, at a point of interest. For roots on terrain, place them at or just above the ground.
 

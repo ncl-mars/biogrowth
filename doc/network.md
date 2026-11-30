@@ -17,7 +17,7 @@ Tree nodes and attractors share one stream for the grid build and `attract`, the
 ```
  [Add: root_pt]          [Box: attractor_bounds]    [merge_constraints]      [merge_collision]    [heightfield chain]
        |                         |                  avoid_sdf, avoid_weight, collision_sdf,      → OUT_heightfield
- [AW: set_seed]          [PtsFromVol: scatter]      surface_sdf, density,    response_type        (optional layers:
+ [bg_seeds] (points)     [PtsFromVol: scatter]      surface_sdf, density,    response_type        (optional layers:
        |                         |   OM heightfield2 light_dir, irradiance,                        height, flow 0–1)
        |                  [bg_attractors] ←┘        damage_field                                    |
        |                  source: points | map              \                  /                   /
@@ -53,7 +53,7 @@ Tree nodes and attractors share one stream for the grid build and `attract`, the
 
 Indexing: 0-based throughout this doc (matches Houdini's native convention — `opinputpath("../", N)` and the solver's spare-input indices).
 
-**`bg_attractors` — two sources** (menu `attractor_source`): **Input Points** (input 1, e.g. the `scatter` of the `bounds` volume) or **Scatter From Map** — detail wrangle `scatter_from_map` reading a heightfield on input 2 (Object Merge `heightfield2` → `../OUT_heightfield`): uniform candidates over the terrain footprint, each kept with probability `map_remap(clamp(layer, 0, 1))` (ramp: threshold / falloff), placed at the ground height + `map_lift` ± `map_shell / 2`. `map_layer` is any layer (`mask` by convention, `flow` works); empty or missing → uniform. `map_count`, `map_seed`. Lengths in world units, like any source. Then `set_attractor`.
+**`bg_attractors` — two sources** (menu `attractor_source`): **Input Points** (input 1, e.g. the `scatter` of the `bounds` volume) or **Scatter From Map** — detail wrangle `scatter_from_map` reading a heightfield on input 2 (Object Merge `heightfield2` → `../OUT_heightfield`): uniform candidates over the terrain footprint, each kept with probability `map_remap(clamp(layer, 0, 1))` (ramp: threshold / falloff), placed at the ground height + `map_lift` ± `map_shell / 2`. `map_layer` is any layer (`mask` by convention, `flow` works); empty or missing → uniform. `map_count`, `map_seed`. Lengths in world units, like any source. The points leave bare: the solver initialises them (`init_attractors`).
 
 **Note on `switchif` (frame-1 attractor gate, after `bg_attractors` so both sources are gated).** Temporary bootstrap. The pipeline already supports streaming attractors via `merge_new_attractors` — each frame, Input 1 of the solver is merged in, so in principle new attractors can appear on any frame. The switchif currently clamps this to `$SF == 1` for a one-shot scatter. Relaxing the gate (or replacing Input 1 with an animated source) is how time-additive attractor animation lands. When that happens: if the upstream animated source can re-emit the same point, a dedup step belongs upstream of merge (the solver does not dedup).
 
@@ -66,9 +66,12 @@ Indexing: 0-based throughout this doc (matches Houdini's native convention — `
 ## Inside the solver (per-frame)
 
 ```
-   [Prev_Frame]                  [Object Merge: attractors]   ← opinputpath("../", 1)
-        \                                  /
-         \                                /
+   [Prev_Frame] ──┬──────────────┐   [Object Merge: attractors]   ← opinputpath("../", 1)
+                  └─► [init_seeds] ┤             │
+        [Switch-If: init_seeds_gate]      [AW: init_attractors]
+         (state exists → Prev_Frame;             │
+          first frame → init_seeds)              │
+                        \                         /
           [Merge: merge_new_attractors]                   (frame-1 gate or streaming)
                        │
           [AW: grid_bounds]
@@ -157,8 +160,16 @@ Order note: `merge_new_attractors → grid_{bounds,count,scatter} → attract �
 
 **One stream, bound by name.** Inside the solver a single Object Merge, `import_objects` (`opinputpath("../..", 2)`), feeds Input 1 of every kernel that reads a field; each kernel binds only its own fields by name, so a field can't reach the wrong kernel. (Until 2026-11-27 constraints and collisions came in on separate inputs 2 and 3 as a safety measure; name-based binds make that unnecessary, and the optional heightfield ground needs the same stream to reach `apply`, `interior_collision_snap` and `surface`.) Every bind is `optional` (except `avoid_sdf`, whose node is Switch-gated): an unwired field makes its consumer a no-op.
 
+### init_seeds + init_seeds_gate, init_attractors — the solver owns its schema
+Sources only place points (MPM pattern: sources own placement and, later, user-facing properties; the solver owns its internal state). The solver initialises what enters it:
+- **`init_seeds`** (point wrangle) — on the first frame, `Prev_Frame` carries the bare input-0 points: they become growing tips (`is_tree_node`, `is_tip`, `active`, `parent_id = -1`, `pscale = base_radius`, `light_credit = light_credit_grace`, read from the solver panel) with zeroed state and accumulators.
+- **`init_seeds_gate`** (Switch-If, test on its second input = `Prev_Frame`: point attribute `is_tree_node` present → output `Prev_Frame`; absent → `init_seeds`). The wrangle cooks on the first frame only; afterwards the gate passes the previous frame through by reference (one attribute lookup, no per-point work). `init_seeds` keeps an early return as a safety net.
+- **`init_attractors`** (point wrangle) — every point arriving on input 1 becomes an attractor (`is_attractor`, `active`, group `attractors` — used by `split_attractors` outside — `parent_id = -1`, `pscale = 0`) with the tree attributes zeroed, so both streams carry one schema for the kernels. Initialises streaming attractors too.
+
+Until 2026-11-30 the sources did this (`set_seed` reading the solver through a `sim_path`, `set_attractor`): a hidden coupling that broke on renaming or moving the solver.
+
 ### merge_new_attractors
-Combines prev-frame geometry (tree nodes + surviving attractors from the previous frame's output) with the Input 1 attractor set. Only merges on frame 1 via Switch-If (`$SF == 1`) outside the solver. Tree-first ordering is preserved across the merge so tree_node ptnums stay at the front of the stream.
+Combines prev-frame geometry (tree nodes + surviving attractors from the previous frame's output) with the Input 1 attractor set. Input 1 only carries points on frame 1 (the `switchif` after `bg_attractors`, outside the solver, passes nothing after). Tree-first ordering is preserved across the merge so tree_node ptnums stay at the front of the stream.
 
 ### grid_bounds (Attribute Wrangle, detail)
 `getbbox_min(0) / getbbox_max(0)` over all points, expand by `pad = cell_size` (`cell_size = perception_radius`). Derives `v@grid_min`, `v@grid_res`, `f@cell_size`, `i@total_cells`. Reinits `cell_count[]`, `cell_start[]`, `cell_offset[]`, `sorted_idx[]` to zero-filled detail int[] every frame.

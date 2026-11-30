@@ -11,7 +11,7 @@ Pending work only. Shipped features: [changelog.md](changelog.md). Per-rule refe
 - **Package** per user (`%APPDATA%/SideFX/houdini22.0/packages/biogrowth.json` → repo `hou/package/`) — live: every project compiles against the repo's `biogrowth.cl` on the checked-out branch.
 - **Shelf tools** in the package (`hou/package/toolbar/`): **Import** pastes the current BioGrowth network (seeds, attractors, solver, output, surface) from a saved network file in the repo; **Publish** saves improved nodes back — improvements made on a shot flow back into the master. Until then: File → Merge from `biogrowth.hiplc`.
 - **Keep `biogrowth.cl` backward compatible** — add helpers, never rename / remove: kernels live inside each scene, older scenes must keep compiling. Finished shots render from caches.
-- **Decouple sources from the solver** on the way: `bg_seeds` reads `base_radius` / `light_credit_grace` from the solver (`sim_path`), and `set_seed` / `set_attractor` initialize solver-internal attributes. The solver should own its schema; sources only produce points.
+- **Sources as MPM sources**: placement + user-facing properties + emission, never solver internals (those moved into the solver, 2026-11-30). `bg_seeds` gets the Source menu of `bg_attractors` (seeds from a map) and start frames; per-seed properties (e.g. a radius multiplier) when needed.
 
 ### 2. Render all the way through
 - **Cache** after `OUT_tree_nodes` (File Cache, points only — the solver is ~1 s/frame at scale); mesh and lookdev from the cache.
