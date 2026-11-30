@@ -1,8 +1,8 @@
 # BioGrowth — SOP Network Reference
 
-Canonical reference for the solver: node-by-node pipeline, biological rules, attribute schema, force contract, parms. Pending work: [todo.md](todo.md). History: [changelog.md](changelog.md).
+Canonical reference for the solver: node-by-node pipeline, biological rules, attribute schema, force contract, parms. Using BioGrowth in a scene: [guide.md](guide.md). Pending work: [todo.md](todo.md). History: [changelog.md](changelog.md).
 
-Last updated 2026-11-27 — reflects `develop` at `feature/senescence` (2026-04-29).
+Checked against `hou/biogrowth.hiplc` on 2026-11-30 (node graph, kernel binds, parameters).
 
 ### Two-era model
 - **Growth era (this network).** SCA solver grows the tree. Only **tips** integrate under physics; interior nodes freeze on losing tip status. Polyline coherence preserved by construction. (Sole exception: optional `interior_collision_snap` pushes thickened interior nodes out of the collider.)
@@ -93,7 +93,6 @@ Indexing: 0-based throughout this doc (matches Houdini's native convention — `
           │   [Switch: damage_field_enable]                    │
           │   [OpenCL: damage_propagate]                       │
           │   [Switch: damage_propagate_enable]                │
-          │   [Switch: damage_enable]   (master bypass)        │
           │                                                    │
    soft contributors (each Switch-gated)                       │ 
           │   [OM: import_objects] ← Input 2                   │ 
@@ -149,7 +148,7 @@ Order note: `merge_new_attractors → grid_{bounds,count,scatter} → attract �
 
 **Feature enable pattern.** Optional kernels (damage sources, soft contributors, velocity modifiers, `murray`, `dominance`) are toggled by **Switch SOPs** bypassing their respective OCL nodes, driven by solver spare parms `<feature>_enable`. When a feature is off, the Switch routes geometry around the node — zero dispatch cost, and the graph self-documents which subsystems are active. In-kernel `_enable` guards are therefore absent from these nodes; the Switch is the single authority. One kernel carries two rules: the `surface_enable` Switch passes when `surface_enable` **or** a ground force is on (`ch("../../../surface_enable") || (ground_enable && (ground_hug || ground_downhill || ground_flow))`), and the kernel guards each part with its own flag. Exceptions — rules that are a line inside another kernel use multiply-by-flag instead: `reaction_wood_enable` (murray_propagate), `damage_enable` consumers, `phyllo_enable` / `leonardo_enable` / `vigor_filter_enable` / `dominance_enable` factors in topology. Each bypassed contributor must leave the graph in a valid state (e.g. `force` zero-init is fine because `integrate` consumes & resets it every frame; interior `lateral_pressure` stays 0 if vigor branch never writes to it — which is the desired "disabled" behavior).
 
-**`parent_id` is now a permanent raw ptnum.** Pre-refactor, `blast_unactive` deleted attractors from the merged stream, shifting tree_node ptnums every frame. The fix at the time was a stable-id indirection (`assign_sids` / `resize_sid_lookup` / `resolve_sid_scatter` / `resolve_parent_id`) rebuilding `parent_id` from a never-reused `parent_stable_id` each frame. The split-streams refactor (2026-04-25) made all of that unnecessary: tree_nodes live on their own stream throughout the solver, topology only appends, and the re-merge puts trees first so their ptnums survive into the next frame's solver input unchanged. `parent_id = @ptnum` at spawn stays valid across all subsequent frames — no resolve chain, no `stable_id` / `parent_stable_id` / `sid_to_ptnum` attributes. See [archive/optimization.md](archive/optimization.md) for the archived stable-id mechanism.
+**`parent_id` is a permanent raw ptnum.** Tree nodes live on their own stream, topology only appends, and the re-merge puts them first, so `parent_id = @ptnum` set at spawn stays valid for the life of the tree. (Before the split-streams refactor, 2026-04-25, a stable-id indirection rebuilt it every frame — [archive/optimization.md](archive/optimization.md).)
 
 **Three solver inputs (0-based, matches Houdini).**
 - **Input 0** — seed (one-shot, frame-1).
@@ -189,7 +188,7 @@ Attract owns the `att_*` accumulator exclusively. Writes to interior nodes are h
 
 **Soft contributors (`surface` / `density` / `photo` / `avoid` / `self_collide`).** Separate OCL nodes between the damage block and `integrate`. Inputs: Input 0 = main geometry (work-item count), Input 1 = `import_objects` (solver Input 2). Binding: `#bind vdb <name> float input=1 read` (scalar) or `float3` (vector). Sampling: `@<name>.worldSample(P)` / `@<name>.worldGradient(P)` (cnanovdb-backed). Force contract: skip non-tips → compute force vector → write to `force` (single-writer per point post-`force` rename). Order commutative.
 
-**`biogrowth_vdb_avoid` (OpenCL @KERNEL) — soft SDF anticipation.** Tips-only filter. Samples `avoid_sdf` at `@P`; if `sdf < avoid_range` and the tip is moving into the field (`dot(v, n) < 0`), computes the velocity-reflection direction `normalize(v - 2·vn·n)`, scales by `avoid_strength × (1 - smoothstep(0, avoid_range, sdf)) × sample(avoid_weight)`, writes to `force`. `avoid_sdf` is its own VDB, distinct from `collision_sdf`. Authoring intent: avoid is steering (low-res, wide-band field), collision is precision (high-res, narrow-band field). Switch-SOP `avoid_enable`. Parms: `avoid_strength`, `avoid_range`.
+**`avoid` (OpenCL @KERNEL) — soft SDF anticipation.** Tips-only filter. Samples `avoid_sdf` at `@P`; if `sdf < avoid_range` and the tip is moving into the field (`dot(v, n) < 0`), computes the velocity-reflection direction `normalize(v - 2·vn·n)`, scales by `avoid_strength × (1 - smoothstep(0, avoid_range, sdf)) × sample(avoid_weight)`, writes to `force`. `avoid_sdf` is its own VDB, distinct from `collision_sdf`. Authoring intent: avoid is steering (low-res, wide-band field), collision is precision (high-res, narrow-band field). Switch-SOP `avoid_enable`. Parms: `avoid_strength`, `avoid_range`.
 
 **surface (OpenCL @KERNEL) — soft pull toward a surface.** Tips-only, single writer (`@force += f`). Two independent parts:
 - **VDB surface** (`surface_enable`): toward the `surface_sdf` iso-level — `delta = sdf − target_iso`; `f = normalize(−grad) × sign(delta) × surface_strength × (1 − smoothstep(0, surface_range, |delta|))` within `surface_range`.
@@ -202,7 +201,7 @@ Attract owns the `att_*` accumulator exclusively. Writes to interior nodes are h
 
 **self_collide (OpenCL @KERNEL) — tip-only self-repulsion.** Tips-only filter. 27-cell search over the same grid as attract. For each candidate: distance check first (`d2 < (r_me + r_other)²`), then bidirectional `parent_id` walk up to `ancestor_hops` levels — skip if either chain reaches the other. Force = Σ `normalize(delta) × (1 - smoothstep(0, r_sum, d))`, scaled by `self_collide_strength`, atomic-added into `force`. Unit-dir contract opt-out (sum of weighted vectors; multiple near neighbours push harder than one). Per-node radius: `f@pscale` — on interior nodes, written by `murray_finalize` each frame as `(Σ r_child^p)^(1/p)`; on tips, keeps its spawn-time value (seed=`base_radius`; mainline inherits unchanged; lateral multiplies by `taper_decay`). `parent_id` is permanently valid post-split-streams — no per-frame resolve needed.
 
-**Wall handling.** `avoid` and `collision` are separate subsystems with separate authoring contracts. **Avoid** is a soft contributor (`biogrowth_vdb_avoid`) reading a dedicated `avoid_sdf` — a force, writes to `force`; author it low-res, wide-band (steering). **Collision** is resolved inline in `apply` because it's a position resolver tightly coupled to the Euler step; author `collision_sdf` high-res, narrow-band (precision).
+**Wall handling.** `avoid` and `collision` are separate subsystems with separate authoring contracts. **Avoid** is a soft contributor (`avoid`) reading a dedicated `avoid_sdf` — a force, writes to `force`; author it low-res, wide-band (steering). **Collision** is resolved inline in `apply` because it's a position resolver tightly coupled to the Euler step; author `collision_sdf` high-res, narrow-band (precision).
 
 ### integrate (OpenCL @KERNEL) — force → velocity + interior vigor
 Runs over every tree node. Two branches in one dispatch:
@@ -249,7 +248,7 @@ arc_since_spawn, arc_total_since_lateral, arc_total_since_seed += |v·dt|
 
 **Writeback.** Commit `P_new`, `v`, arc attributes.
 
-Parms: `collision_enable`, `surface_band`, `friction`, `restitution`; ground: `ground_enable`, `ground_collide`, `ground_side`, `ground_response`, `ground_outside`.
+Parms: `collision_enable`, `surface_band`, `friction`, `restitution`; ground: `ground_enable`, `ground_collide`, `ground_side`, `ground_response`, `ground_outside`, `ground_thickness`.
 
 **Heightfield ground (optional).** The 2D `height` layer of a Houdini heightfield merged into the objects input, read natively — no VDB conversion (fine roots vs metre-scale terrain; the heightfield already is the exact surface). With no heightfield, or `ground_enable` off, nothing changes.
 - Bind (as in `hou/scripts/ocl/refs/inputs.cl`): `#bind volume height float input=1 read optional xformtovoxel resolution voxelsize noforcealign`. `noforcealign` is required when a point kernel reads a volume. H22 volumes have no `worldSample`: SOP → index with `bg_hf_index(P, @height.xformtovoxel)` (P as a **row vector** — verified against VEX `volumesample`, max diff 1.2e-4), then `@height.sample2d(index)` (bilinear). The height doesn't depend on `P.y`.
@@ -278,14 +277,14 @@ threshold = lateral_base_threshold
           × (1 + dominance_k  × f@dominance   × (dominance_enable    > 0))
 ```
 — vigor and dominance modulators stack multiplicatively; each enable flag collapses its factor to 1 when disabled (zero-cost-when-off without a Switch-SOP):
-- Orient via phyllotaxis + Leonardo pitch (independently toggled): `phyllo_enable` rotates azimuth around parent-tangent by `phyllo_angle × phyllo_index` (golden-angle spiral); `leonardo_enable` sets pitch from radius ratio `cos(θ) = (r_lateral / r_parent)²` (force-balance) instead of user-dialed `lateral_pitch`. Both off → fallback `dir = normalize(last_att_force)`. `init_v = dir × lateral_init_speed`.
+- Orient via phyllotaxis + Leonardo pitch (independently toggled): `phyllo_enable` rotates azimuth around parent-tangent by `phyllo_angle × phyllo_index` (golden-angle spiral); `leonardo_enable` sets pitch from radius ratio `cos(θ) = (r_lateral / r_parent)²` (force-balance) instead of user-dialed `lateral_pitch`. Both off → fallback `dir = normalize(last_att_force)`. `init_v = dir × lateral_speed_init`.
 - Add child at `v@P` (same position as parent). Polyline parent→child.
 - Child: `v = init_v`, `split_depth = parent.split_depth + 1` (lateral increments depth — bifurcations only), `lateral_pressure = 0`, `last_att_force = {0,0,0}`, rest matches tip-extension child.
 - Parent: `lateral_pressure = 0`, `last_att_force = {0,0,0}`. (Parent `att_*` is reset every frame by `integrate`'s interior branch, not here.) Parent stays `is_tip=0`, `v={0,0,0}`.
 
 **Swap vs classical SCA.** The former "immediate branch on `att_count > 0`" path was removed in vigor Stage 3. The threshold formula approximates apical dominance: at `vigor_penalty=0` all depths share one threshold (set it low to approximate classical behaviour with ~1-frame delay); at `vigor_penalty > 0` deep lineages take proportionally longer to sprout, producing a frontier-dominated tree without explicit hormone simulation.
 
-Arc-length on the tip path preserves overshoot and is drift-free under variable `dt`. No `did_grow` / `new_P` / `target_P` writes — those attributes are gone.
+Arc-length on the tip path preserves overshoot and is drift-free under variable `dt`.
 
 Both spawn paths write `child.parent_id = @ptnum`. Post-split-streams, this is permanent — tree_node ptnums never change, so the raw ptnum reference stays valid for the lifetime of the tree.
 
@@ -325,7 +324,7 @@ The grid detail arrays (`cell_count`, `cell_start`, `sorted_idx`, etc.) propagat
 
 **No dead-tip cull.** We tried it (Stage 2, Apr 2026) and dropped it: newborn tips flickered in/out before accumulating attract signal, and orphan tips are cheap (attract writes to them only when picked). If perf ever degrades from stranded tips, revisit with either a newborn grace period (`@Time - birth_time >= grace`) or a geometric bounds test (tip `P` outside scatter bbox → `active=0`).
 
-### del_unactive1 + blast_unactive (attractor-only stream)
+### unactive_group + blast_unactive (attractor-only stream)
 Group Expression creates `del` group from `@active==0 && @is_attractor==1` — the `is_attractor` guard is load-bearing: it prevents accidental deletion of any tree_node that might ever get `active=0`, preserving the split-streams ptnum invariant. Blast deletes. Runs every frame on the attractor stream only.
 
 ### del_grid_attr (Attribute Delete, post-merge)
@@ -450,7 +449,7 @@ In-VEX inside topology's interior-branch spawn. Two independent toggles, four co
 - **Both off**: fallback `dir = normalize(last_att_force)` (attractor-driven).
 - **Per-node lateral cap**: `i@lateral_count` gated by `max_laterals_per_node` prevents node crowding when `kill_radius` is small.
 
-Parms: `phyllo_enable`, `phyllo_angle`, `leonardo_enable`, `lateral_pitch`, `lateral_init_speed`, `max_laterals_per_node`. Toggles use multiplicative-by-flag pattern (no Switch-SOP).
+Parms: `phyllo_enable`, `phyllo_angle`, `leonardo_enable`, `lateral_pitch`, `lateral_speed_init`, `max_laterals_per_node`. Toggles use multiplicative-by-flag pattern (no Switch-SOP).
 
 ### Sweep meshing (post-solver, `bg_surface`)
 
@@ -485,7 +484,7 @@ Per-frame tube meshing outside the solver: `offset_lateral_start → polypath �
 
 **Attractors:** `P`, `is_tree_node=0`, `is_attractor=1`, `active=1`, `closest_node` (debug/viz).
 
-**Detail (persistent through sim):** none. (Pre-split-streams had `next_stable_id` + `sid_to_ptnum`; both gone.)
+**Detail (persistent through sim):** none.
 
 **Detail (transient, stripped by del_grid_attr):** `cell_count[]`, `cell_start[]`, `cell_offset[]`, `sorted_idx[]`, `cell_size`, `total_cells`, `grid_min`, `grid_res` — stripped at end of frame; rebuilt next frame.
 

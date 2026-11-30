@@ -9,13 +9,15 @@ Survey as of **2026-11-27**: production tools (Houdini and beyond) and research,
 - **Space colonization on the GPU is not new in itself** — there is an OpenCL self-organizing-tree paper from 2015 and compute-shader tutorials — so don't claim "first GPU SCA". The defensible claim is the *combination*: GPU scale + tip physics + a broad biology rule set + field / collider art direction + roots, in one Houdini solver.
 - **Verdict: worth continuing — as an art-directable growth-FX engine** (vines, roots, organic networks on and around designed objects and terrain), not as a tree generator. The roadmap (portable package, scale robustness, canonical units, render setup, heightfield) fits that position.
 - **Self-shading is the main biology gap.** The Grove and Pałubicki-style models compute light from the tree's own foliage, which drives self-pruning; BioGrowth only reads authored light. Planned as an optional rule that multiplies authored light, after the portability work.
-- **Shading outputs matter for the audience** — technical artists who shade it themselves: competitors export growth-based UVs, thickness and strain maps, while BioGrowth carries rich internal state but no documented shading contract yet.
+- **Shading outputs matter for the audience** — technical artists who shade it themselves: competitors export growth-based UVs, thickness and strain maps. BioGrowth now delivers a documented output contract (age, distances along the tree, growth rate, vitality, dead-wood mask, arc-length UVs — [network.md](network.md#output-contract-public)).
 
 ---
 
 ## 1. Reference point: BioGrowth today
 
-GPU space colonization in a Houdini SOP Solver (OpenCL). Tips integrate under physics (semi-implicit Euler); interior nodes freeze. Rules: vigor, apical dominance, Murray's rule, reaction wood, allometric limit, senescence, branch autonomy (light debt), phyllotaxis + Leonardo, damage bus, self-collide. Steering through two VDB buses (avoid / surface-follow / density / light direction / irradiance / damage; collision SDF with per-region stop / slide / bounce, radius-aware). ~1 s/frame at 800k tree nodes. Proven in production scenes; not yet packaged (no HDA). Details: [network.md](network.md).
+GPU space colonization in a Houdini SOP Solver (OpenCL). Tips integrate under physics (semi-implicit Euler); interior nodes freeze. Rules: vigor, apical dominance, Murray's rule, reaction wood, allometric limit, senescence, branch autonomy (light debt), phyllotaxis + Leonardo, damage bus, self-collide. Steering through fields bound by name on one objects input (avoid / surface-follow / density / light direction / irradiance / damage; collision SDF with per-region stop / slide / bounce, radius-aware) and an optional native heightfield ground (collision, hug, downhill, flow channels; attractors scattered from a map). Canonical units; a public output contract for shading; a Houdini package. ~1 s/frame at 800k tree nodes. Proven in production scenes; no HDA yet, by choice. Details: [network.md](network.md), [guide.md](guide.md).
+
+*§1 updated 2026-11-30; the survey below is as of 2026-11-27.*
 
 ---
 
@@ -123,7 +125,7 @@ GPU space colonization in a Houdini SOP Solver (OpenCL). Tips integrate under ph
 - **Self-shading.** Crowns don't self-organize by their own shade as in Pałubicki 2009 / The Grove, so there is no emergent self-pruning. Fits the existing kernels as an optional rule feeding branch autonomy: splat occupancy → propagate along the light direction (Kohek & Strnad did it in OpenCL) → multiply authored irradiance.
 - **Shading outputs.** GrowInfinite exports growth-based UVs and displacement, Natsura branch thickness and strain maps. BioGrowth carries age, order, radius, distances, damage, vitality, but they aren't normalized, time-stable or documented as a render contract.
 - **Climbing.** Surface-follow pulls tips to an iso-level; there is no adhesion / attachment model (Hädrich 2017) or tendril contact response (collision hook in [todo.md](todo.md)).
-- **Packaging and presets** — Natsura and The Grove ship species presets; BioGrowth has ~60 parameters and no presets yet (canonical units make presets portable; HDAs later).
+- **Packaging and presets** — Natsura and The Grove ship species presets; BioGrowth has ~90 parameters and no presets yet (canonical units make presets portable; HDAs later).
 - **Meshing** — sweep with seam workaround; strand-based and VDB approaches exist (watertight junctions in [todo.md](todo.md)).
 - **Soil for roots** — Rhizomorph-style resource gradients; maps naturally onto the `density` field and the heightfield driver.
 

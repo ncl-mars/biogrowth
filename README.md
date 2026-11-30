@@ -1,102 +1,79 @@
 # BioGrowth
 
-GPU-accelerated Space Colonization (Runions et al. 2007) in Houdini, running inside a SOP Solver built from OpenCL `@KERNEL` nodes. Grows organic roots, vines and branches for offline rendering — advertising and luxury-goods work, not realtime. ~1 s/frame at 800k tree nodes on an RTX 4090; target 5–10M attractors.
+**Growth as the shot.** An art-directable growth engine for Houdini: roots, vines and organic networks that grow frame by frame, on and around designed objects and terrain — simulated, not keyframed. Space Colonization (Runions et al. 2007) running on the GPU in a SOP Solver of OpenCL kernels, with a broad set of biological rules and every behaviour steerable by fields.
 
-## What it does
+It is not a tree generator — no species library, no foliage, no game export. It is for technical artists who want the growth itself on screen, and who shade it themselves.
 
-A seed grows into a branching polyline tree through a cloud of attractor points. Each frame:
+## Features
+
+- **GPU scale** — about 1 s/frame at 800k tree nodes (RTX 4090); interior nodes never move, so polylines stay coherent by construction.
+- **Biology that reads on screen** — vigor, apical dominance, Murray's rule, reaction wood, allometric limit, senescence, light debt, phyllotaxis and Leonardo's rule, damage, self-collision. Each rule is a toggle.
+- **Steered by fields** — collision (stop / slide / bounce per region, radius-aware), avoid, surface-follow, density, light direction, irradiance, damage: VDBs bound by name on one input.
+- **Terrain, natively** — an optional Houdini heightfield as the ground, no VDB conversion: roots held above or below it, or weaving through it; hugging, downhill along slopes, channels followed from any 0–1 layer; attractors scattered from a map.
+- **One number sets the scale** — canonical units: only the tip radius is in world units, so a look carries over from a perfume bottle to a hillside.
+- **Made to be shaded** — a stable output contract on Houdini conventions (`v`, `pscale`, `id`, `age`, distances along the tree, growth rate, dead-wood mask…), raw units, velocity blur on growing tips; tube meshing with stable frames and arc-length UVs that don't swim.
+- **Portable** — a Houdini package; any project can use the solver.
+
+## Quick start
+
+1. Install the [Houdini package](#houdini-package) (one JSON file in your preferences).
+2. Open `hou/biogrowth.hiplc`, go to `/obj/SCA`.
+3. Play from frame 1: three seeds grow roots across a 1 km eroded terrain, drawn into its drainage channels.
+
+Then read the **[User Guide](doc/guide.md)** — setting up seeds, attractors, fields and terrain, the solver panel, the output contract, meshing, recipes and troubleshooting.
+
+## How it works
+
+```
+bg_seeds ───────────────────► input 0 ┐
+bg_attractors ──────────────► input 1 ├─► bg_solver ─► bg_output ─► bg_surface ─► mesh
+objects (fields + terrain) ─► input 2 ┘     growth      contract    tubes + UVs
+```
+
+Each frame, inside the solver:
 
 1. **Attract** — every attractor pulls the closest tree node within its perception radius (winner-take-all over a uniform grid).
-2. **Integrate** — tips sum their forces (attract, tropism, VDB fields, self-repulsion) and step their velocity with semi-implicit Euler. Interior nodes never move, so polylines stay coherent by construction.
-3. **Modify** — a chain of growth factors scales tip velocity: allometric length limit, light debt, damage, senescence.
-4. **Apply** — tips move; radius-aware collision keeps the tube surface off the SDF and stops, slides or bounces the tip.
-5. **Thicken** — Murray's rule pushes radii tips → root, one hop per frame.
-6. **Suppress** — apical dominance flows child → parent, holding back lateral buds near active leaders.
-7. **Branch** — a tip that has travelled `step_size` spawns a child; an interior node whose accumulated pull crosses a threshold sprouts a lateral, oriented by phyllotaxis and Leonardo's rule.
+2. **Integrate** — growing tips sum their forces (attraction, tropism, fields, terrain, self-repulsion) and update their velocity.
+3. **Modify** — growth factors scale tip speed: allometric limit, light debt, damage, senescence.
+4. **Apply** — tips move; collision keeps the tube surface off colliders and the ground.
+5. **Thicken** — Murray's rule pushes radii from tips toward the root.
+6. **Suppress** — apical dominance holds back buds near active leaders.
+7. **Branch** — tips lay down a node every step; interior nodes under enough pull sprout laterals, oriented by phyllotaxis and Leonardo's rule.
 8. **Cull** — attractors reached by the tree are removed.
 
-## Biological rules
-
-Each rule is a small, independently toggleable kernel or a one-line modulator on an existing one.
-
-| Rule | Effect |
-|---|---|
-| Vigor | Deep lineages see attractors less often and need more pull to branch — the growth frontier dominates. |
-| Apical dominance | Auxin-like suppression flows from tips toward the root; lose a leader and dormant buds below wake up. |
-| Murray's rule | Parent radius from its children: `r_parent^p = Σ r_child^p` (p = 2 pipe model, p = 3 Murray). |
-| Reaction wood | Drooping branches thicken their ancestors more than vertical ones. |
-| Allometric limit | McMahon scaling `L_max = k·r^(2/3)` — thin branches stop growing early. |
-| Senescence | Long lineages slow and freeze. |
-| Branch autonomy | Shaded branches lose light credit and stall. |
-| Phyllotaxis + Leonardo | Golden-angle spiral azimuth; branching pitch from force balance `cos θ = (r_lat / r_parent)²`. |
-| Damage | Event bus (VDB-painted or scripted) feeding dominance, Murray, growth and light credit — breakage, dieback, reiteration. |
-| Self-collide | Tips repel nearby non-kin nodes. |
-
-Scene control comes through two VDB buses: a **constraints bus** (avoid, surface-follow, density, light direction, irradiance, damage) and a **collision bus** (hard SDF with per-region response).
-
-## Architecture
-
-```
-Outside solver:
-  seed ──────────┐
-  attractors ────┤
-  constraints ───┼─→ bg_solver → bg_output (output contract) → bg_surface (frames → sweep → UVs) → mesh
-  collision ─────┘
-
-Inside solver (per frame):
-  merge_new_attractors
-    → grid_bounds → grid_count → prefix_sum → grid_scatter     (uniform grid rebuild)
-    → attract                                                  (attractors pick a tree node)
-    ┌── SPLIT (tree-only ∥ attractor-only) ───────────────────────────┐
-    │  tree-only:                                                      │
-    │   → damage_field → damage_propagate                             │
-    │   → avoid / surface / density / photo / self_collide   (forces) │
-    │   → integrate                                (force → velocity) │
-    │   → allometric → branch_autonomy → damage_growth → senescence   │
-    │   → apply                         (velocity → P + collision)    │
-    │   → murray_propagate → murray_finalize                          │
-    │   → dominance_step  → dominance_finalize                        │
-    │   → interior_collision_snap          (push thickened nodes out) │
-    │   → topology                       (append-only child spawning) │
-    │  attractor-only:                                                 │
-    │   → cull → blast_unactive                                        │
-    └── MERGE (tree first) ───────────────────────────────────────────┘
-    → del_grid_attr
-```
-
-Tree-node point numbers never change: topology only appends, and the tree stream is merged first. `parent_id` is a plain point number, valid for the life of the tree.
+Tree nodes keep their point numbers for life: the solver only appends.
 
 ## Documentation
 
-```
-doc/
-  network.md           Canonical reference: pipeline, biological rules, schema, force contract, parms
-  todo.md              Roadmap and pending work
-  changelog.md         One line per landed feature
-  state-of-the-art.md  Survey of growth tools and research vs BioGrowth (2026-11)
-  archive/             Original per-feature plans and retired mechanisms (historical)
-```
+| | |
+|---|---|
+| [doc/guide.md](doc/guide.md) | **User guide** — using BioGrowth in a scene |
+| [doc/network.md](doc/network.md) | Technical reference — every kernel, the biological rules, attribute schema, output contract, full parameter table |
+| [doc/state-of-the-art.md](doc/state-of-the-art.md) | Growth tools and research compared with BioGrowth |
+| [doc/todo.md](doc/todo.md) | Roadmap |
+| [doc/changelog.md](doc/changelog.md) | One line per landed feature |
+| [doc/archive/](doc/archive/) | Original per-feature plans and retired mechanisms |
 
 ## Repository layout
 
 ```
 hou/
-  biogrowth.hiplc                          Main scene
+  biogrowth.hiplc                          Lab scene — the code lives in its node snippets
   package/                                 Houdini package root (goes on HOUDINI_PATH)
     biogrowth.json                         Package file template
-    ocl/include/biogrowth/biogrowth.cl     Shared OpenCL helpers (grid, atomics, ground) — #include <biogrowth/biogrowth.cl>
-  scripts/ocl/include/                     Generic OpenCL libraries used by the lab scene's setup kernels ($HIP includes)
+    ocl/include/biogrowth/biogrowth.cl     Shared OpenCL helpers — #include <biogrowth/biogrowth.cl>
+  scripts/ocl/include/                     Generic OpenCL libraries used by the lab scene's setup kernels
   scripts/ocl/refs/                        OpenCL reference snippets (binding patterns)
   scripts/vex/                             Generic VEX libraries
 ```
 
-The running code lives in node snippets inside the `.hiplc` — there are no separate copies to keep in sync. Only the package's `ocl/include/` is shared across projects.
+Kernels and wrangles live in node snippets inside the `.hiplc`. Only the package's include is shared across projects.
 
 ## Houdini package
 
-BioGrowth ships as a [Houdini package](https://www.sidefx.com/docs/houdini/ref/plugins.html): `hou/package/` is added to `HOUDINI_PATH`, so kernels in any project can `#include <biogrowth/biogrowth.cl>`.
+`hou/package/` is added to `HOUDINI_PATH`, so kernels in any project can `#include <biogrowth/biogrowth.cl>`.
 
-**What it changes.** Nothing in the Houdini install. One small JSON file in your user preferences sets one environment variable (`BIOGROWTH`) and appends one folder to `HOUDINI_PATH`; Houdini's own paths are untouched. The folder only holds `ocl/include/biogrowth/` — no startup scripts, no shelf tools, nothing executed at launch. Scenes that don't include `<biogrowth/biogrowth.cl>` never read it.
+**What it changes.** Nothing in the Houdini install. One small JSON file in your user preferences sets one environment variable (`BIOGROWTH`) and appends one folder to `HOUDINI_PATH`. The folder only holds `ocl/include/biogrowth/` — no startup scripts, no shelf tools, nothing executed at launch. Scenes that don't include it never read it.
 
 ### Install
 
@@ -108,35 +85,32 @@ BioGrowth ships as a [Houdini package](https://www.sidefx.com/docs/houdini/ref/p
 mkdir -p "$APPDATA/SideFX/houdini22.0/packages" && cp hou/package/biogrowth.json "$APPDATA/SideFX/houdini22.0/packages/"
 ```
 
-**Check it loaded** (Python Shell): `hou.getenv("BIOGROWTH")` prints the package path, and it appears in `hou.houdiniPath()`.
+**Check it loaded** (Python Shell): `hou.getenv("BIOGROWTH")` prints the package path.
 
 **Try without installing** — one session, nothing written to your preferences:
 
 ```bash
-HOUDINI_PACKAGE_DIR="D:/Spec/BioGrowth/hou/package" "/c/Program Files/Side Effects Software/Houdini 22.0.368/bin/houdini.exe"
+HOUDINI_PACKAGE_DIR="<repo>/hou/package" "<Houdini install>/bin/houdini"
 ```
 
-### Uninstall / rollback
-
-Delete `biogrowth.json` from the packages folder and restart Houdini — you are exactly back to before. Scenes using BioGrowth will then fail to compile their kernels (include not found); nothing else is affected.
-
-```bash
-rm "$APPDATA/SideFX/houdini22.0/packages/biogrowth.json"
-```
+**Uninstall** — delete `biogrowth.json` from the packages folder and restart Houdini. Scenes using BioGrowth then fail to compile their kernels (include not found); nothing else is affected.
 
 ### Troubleshooting
 
-- **`'biogrowth/biogrowth.cl' file not found`** — the package isn't loaded: check `hou.getenv("BIOGROWTH")`; if empty, the JSON isn't in the packages folder of *this* Houdini version, or Houdini wasn't restarted. If set, check the path points at the folder that contains `ocl/`.
-- **Error still shows the old `$HIP/...` include after editing kernels** — stale: edits inside the SOP Solver don't dirty its cache. Press *Reset Simulation* on the solver (or reopen the scene).
-- **Package silently ignored** — validate the JSON (`python -m json.tool biogrowth.json`); start Houdini with `HOUDINI_PACKAGE_VERBOSE=1` to print package loading messages to the console.
-- **New Houdini version** — user preferences are per version (`houdini22.0`, `houdini22.5`, …): copy the JSON into the new version's `packages/` folder.
-- **Moved the repo / another machine or render farm** — install the JSON there and update `BIOGROWTH` to the local path.
+- **`'biogrowth/biogrowth.cl' file not found`** — the package isn't loaded: check `hou.getenv("BIOGROWTH")`. If empty, the JSON isn't in the packages folder of *this* Houdini version, or Houdini wasn't restarted. If set, check it points at the folder that contains `ocl/`.
+- **An error still shows an old include after editing kernels** — edits inside the SOP Solver don't dirty its cache: press *Reset Simulation* on the solver.
+- **Package silently ignored** — validate the JSON (`python -m json.tool biogrowth.json`); start Houdini with `HOUDINI_PACKAGE_VERBOSE=1` to print package loading messages.
+- **New Houdini version, another machine, a render farm** — preferences are per version and per machine: install the JSON there, with `BIOGROWTH` pointing at the local path.
 
 ## Status
 
-All rules above are landed on `develop`, with a public output contract for shading and canonical units (one preset works at any scene size). An optional heightfield ground is native to the solver (roots following terrain: collision, hug, downhill, flow; attractors scattered from a map). Next: use in other projects (Import / Publish), a full render setup — see [doc/todo.md](doc/todo.md).
+Every rule listed above has landed, with the output contract, canonical units and the heightfield ground. Next: using BioGrowth across projects (Import / Publish shelf tools), then a full render setup (cache, Karma, MaterialX) — see the [roadmap](doc/todo.md).
 
 ## Requirements
 
-- Houdini 20+ with OpenCL enabled.
-- [HoudiniExpressionEditor](https://github.com/Aaron-M/HoudiniExpressionEditor) (optional) — edit snippets in an external IDE with hot reload.
+- Houdini 22 with an OpenCL device (GPU recommended).
+- Optional: an external code editor linked to Houdini, to edit node snippets with hot reload — [SideFX Labs](https://www.sidefx.com/products/sidefx-labs/) ships the link for VS Code.
+
+## License
+
+[MIT](LICENSE) © 2026 Nicolas Mars
