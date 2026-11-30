@@ -16,7 +16,7 @@ Native heightfield support in the solver — **optional**: with no heightfield c
   - ~~Flow~~ — landed in `surface` (not `density`): generic 0–1 `flow` guide layer, gradient along the ground; any mask (`river`…) is remapped and renamed `flow` in SOPs before the objects merge.
   - ~~**Downhill bias**~~ (new rule, in `surface`) — landed: gravity projected on the ground's tangent plane (fall line), × sin(slope)^exponent, zero on flat ground.
 - **Solver parms** (tip radii): `ground_enable`; side **Above** (collide above ground, hug the ground) / **Below** (collide underground, hug a target depth) / **Weave** (no collision, pulled toward the surface from both sides); offset; response; outside terrain; thickness; per-use toggles collide / hug / avoid / flow / downhill.
-- **`mask` stays out of the solver** → a "scatter from map" option on the `bg_attractors` subnet. Later masks: rock / hardness → collision response (`response_type` / `avoid_weight`); shade → `irradiance`.
+- ~~**`mask` stays out of the solver** → "scatter from map" on `bg_attractors`~~ — landed (Source menu, Remap ramp). Later masks: rock / hardness → collision response (`response_type` / `avoid_weight`); shade → `irradiance`.
 - **First production use**: the portfolio's site (`D:\Web\portfolio`, its `doc/biogrowth-terrain.md`): a 2 km heightfield in metres (2048², ~1 m / texel), roots over 1.3–2 km², ~100k nodes, hundreds of thousands of attractors, branches readable from 3–5 m wide, rasterized from above as half-buried relief. The lab terrain stays procedural (no DEM in this repo — keep it light), sized in metres for that regime.
 - **Stages**: ~~(1) single objects input~~, ~~(2) OpenCL heightfield probe~~ (works: `noforcealign` + row-vector `xformtovoxel` + `sample2d`), ~~(3) ground collision~~ (`apply`, `interior_collision_snap`, outside-terrain option, thickness), (4) ~~hug + downhill + flow~~ (`surface`), lab terrain reworked (readable hills and valleys, eroded `flow`) — landed, see changelog. Next: avoid (optional — collision + hug cover terrain so far); (5) lab scene in metres (rescale) + check downhill on the new relief.
 
@@ -32,6 +32,8 @@ Native heightfield support in the solver — **optional**: with no heightfield c
 - **MaterialX**: young → mature colour, bark along v (`dist_root`), dead wood, per-branch variation from `branch_id`. Optional constant texel density: u × `pscale / base_radius`.
 
 ### 4. Collision hook — impulse damage + contact
+- **Coulomb friction** in `apply`'s Slide response: remove tangential speed ∝ the normal speed that hit (`|v_t| −= friction × |v_n|`, clamp at 0) instead of a fixed fraction per frame — today a tip pressed into a collider every frame loses `friction` of its speed every frame (heavy drag → kinks; found on terrain, 2026-11-30). Slides when pulled harder than pressed, sticks otherwise. Changes VDB colliders too — decide with a test scene.
+
 `apply`'s collision stage already computes `push` and the surface normal. Add `damage += impulse_gain × max(0, push − impulse_threshold)` — the last missing damage source (wall hits shed branches). From the same hook write `f@contact` (0–1) and `v@contact_N` (surface normal), consumed by:
 - **Flattened sections** in `bg_surface` (see below): where a branch rests on a surface, `up = contact_N` and `scale = (1, flatten, 1)`.
 - A thigmotropism velocity modifier (tendril wrap).
@@ -80,5 +82,5 @@ Branches shouldn't end up perfect tubes. Everything hangs on the stable per-poin
   | `bg_surface` | MPM Surface / Particle Fluid Surface | the mesh chain, non-round sections, watertight option |
 
   `bg_objects` removes a silent-failure class: every VDB bind is `optional`, so a misnamed field today makes its rule a silent no-op — artists pick a role, the HDA writes names and companion fields, and combines same-role fields (SDF union for `*_sdf`, sum for `light_dir`, max for scalars). Public API = the output contract ([network.md](network.md#output-contract-public)) + `bg_objects` roles + HDA parms. Breaking change → new type version (`::2.0`); git tag on `develop` per release.
-- Velocity modifiers for the slot between `integrate` and `apply`: wind drag, viscosity.
+- Velocity modifiers for the slot between `integrate` and `apply`: wind drag, viscosity, **turn limit** (minimum bend radius ∝ `pscale` — a tip can't U-turn within a step; near U-turns sweep into cones).
 - Out of scope: LIGNUM-style carbon balance (would replace Murray with a full allocation model).

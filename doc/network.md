@@ -18,10 +18,10 @@ Tree nodes and attractors share one stream for the grid build and `attract`, the
  [Add: root_pt]          [Box: attractor_bounds]    [merge_constraints]      [merge_collision]    [heightfield chain]
        |                         |                  avoid_sdf, avoid_weight, collision_sdf,      → OUT_heightfield
  [AW: set_seed]          [PtsFromVol: scatter]      surface_sdf, density,    response_type        (optional layers:
-       |                         |                  light_dir, irradiance,                         height, flow 0–1)
-       |                  [AW: set_attractor]       damage_field                                    |
-       |                         |                          \                  /                   /
-       |                  [switchif1]  <-- $SF==1          [Merge: objects]  ←──── OM heightfield ┘  (every field, bound by name)
+       |                         |   OM heightfield2 light_dir, irradiance,                        height, flow 0–1)
+       |                  [bg_attractors] ←┘        damage_field                                    |
+       |                  source: points | map              \                  /                   /
+       |                  [switchif]  <-- $F>1 → empty     [Merge: objects]  ←──── OM heightfield ┘  (every field, bound by name)
        |                         |                                 |
        v                         v                                 v
    (input 0)                (input 1)                          (input 2)
@@ -53,9 +53,11 @@ Tree nodes and attractors share one stream for the grid build and `attract`, the
 
 Indexing: 0-based throughout this doc (matches Houdini's native convention — `opinputpath("../", N)` and the solver's spare-input indices).
 
-**Note on `switchif1` (frame-1 attractor gate).** Temporary bootstrap. The pipeline already supports streaming attractors via `merge_new_attractors` — each frame, Input 1 of the solver is merged in, so in principle new attractors can appear on any frame. The switchif currently clamps this to `$SF == 1` for a one-shot scatter. Relaxing the gate (or replacing Input 1 with an animated source) is how time-additive attractor animation lands. When that happens: if the upstream animated source can re-emit the same point, a dedup step belongs upstream of merge (the solver does not dedup).
+**`bg_attractors` — two sources** (menu `attractor_source`): **Input Points** (input 1, e.g. the `scatter` of the `bounds` volume) or **Scatter From Map** — detail wrangle `scatter_from_map` reading a heightfield on input 2 (Object Merge `heightfield2` → `../OUT_heightfield`): uniform candidates over the terrain footprint, each kept with probability `map_remap(clamp(layer, 0, 1))` (ramp: threshold / falloff), placed at the ground height + `map_lift` ± `map_shell / 2`. `map_layer` is any layer (`mask` by convention, `flow` works); empty or missing → uniform. `map_count`, `map_seed`. Lengths in world units, like any source. Then `set_attractor`.
 
-**Heightfield layers (optional ground).** The solver binds two 2D layers by name: `height` (the ground) and `flow` — a **generic 0–1 guide layer**: erosion flow, a river mask, a painted mask, remapped to 0–1 and renamed `flow` before the `objects` merge. `mask` is reserved for a future "scatter from map" on `bg_attractors` (where to grow belongs upstream, not in the solver). Lab chain: `heightfield1` → `heightfield_noise1` → `erode` (frozen, writes `flow`) → `blur_flow` → `remap_flow` (0–1) → `del_unused` (keeps `height`, `flow`, `mask`) → `heightfield_xform1` → `OUT_heightfield`; `debug_flow` is a display-only side branch (flow copied to mask).
+**Note on `switchif` (frame-1 attractor gate, after `bg_attractors` so both sources are gated).** Temporary bootstrap. The pipeline already supports streaming attractors via `merge_new_attractors` — each frame, Input 1 of the solver is merged in, so in principle new attractors can appear on any frame. The switchif currently clamps this to `$SF == 1` for a one-shot scatter. Relaxing the gate (or replacing Input 1 with an animated source) is how time-additive attractor animation lands. When that happens: if the upstream animated source can re-emit the same point, a dedup step belongs upstream of merge (the solver does not dedup).
+
+**Heightfield layers (optional ground).** The solver binds two 2D layers by name: `height` (the ground) and `flow` — a **generic 0–1 guide layer**: erosion flow, a river mask, a painted mask, remapped to 0–1 and renamed `flow` before the `objects` merge. `mask` stays out of the solver: it drives `bg_attractors`' Scatter From Map (where to grow belongs upstream). Lab chain: `heightfield1` → `heightfield_noise1` → `erode` (frozen, writes `flow`) → `blur_flow` → `remap_flow` (0–1) → `del_unused` (keeps `height`, `flow`, `mask`) → `heightfield_xform1` → `OUT_heightfield`; `debug_flow` is a display-only side branch (flow copied to mask).
 
 ---
 
@@ -192,7 +194,7 @@ Attract owns the `att_*` accumulator exclusively. Writes to interior nodes are h
 - **Heightfield ground** (`ground_enable`, optional `height` layer; same sampling as `apply`: `bg_hf_index` + `sample2d`, `bg_ground_sdf`, `ground_side` flips sign and normal for Below, `ground_outside` as in `apply`):
   - **Hug** (`ground_hug`) — a spring along the ground normal toward a target distance, zero at the target, saturating at `ground_hug_range`: `f = −n × ground_hug_strength × clamp((sd − target) / ground_hug_range, −1, 1)`. Above / Below: `target = pscale + ground_hug_offset` — radius-aware like `apply`'s band, the tube surface hovers (Above) or stays buried (Below) at the offset; with collision on, an offset below `surface_band` just rests on the collision. Weave: `target = 0`, the centerline pulled onto the surface from both sides.
   - **Downhill** (`ground_downhill`) — gravity projected on the ground's tangent plane (the fall line): `down = (0, −1, 0) + n.y · n` (unflipped normal), `|down| = sin(slope)`, so it vanishes on flat ground; `f = normalize(down) × ground_downhill_strength × sin(slope)^ground_downhill_exponent`. Growth runs down slopes and gathers in valleys even where attractors are sparse. A down `tropism` with a sliding contact already yields part of this; downhill is the tangential part alone, on its own knob (roots follow slopes without pressing into the ground).
-  - **Flow** (`ground_flow`, optional `flow` layer) — up the gradient of the generic 0–1 guide layer: central differences of `flow` in x / z (one voxel each way), **projected on the tangent plane** so it never pushes into or off the ground (no fight with hug / collision), unit direction × `ground_flow_strength` × `clamp((flow − ground_flow_threshold) / ground_flow_range, 0, 1)`. Tips are drawn into the channels and run along them (accumulated flow grows downstream). Skipped where the layer change over two voxels is < 1e-5 (plateaus, inside a saturated band). The width of the basin of attraction is the blur applied to `flow` upstream.
+  - **Flow** (`ground_flow`, optional `flow` layer) — up the gradient of the generic 0–1 guide layer: central differences of `flow` in x / z (one voxel each way, per world unit), **projected on the tangent plane** so it never pushes into or off the ground (no fight with hug / collision). **Proportional** to the gradient: `f = normalize(g) × ground_flow_strength × w × min(|g| × ground_flow_width, 1)`, `w = clamp((flow − ground_flow_threshold) / ground_flow_range, 0, 1)` — full force where the layer rises by 1 over `ground_flow_width`, zero on a channel's crest. (A unit direction weighted by the layer value peaked exactly where the direction flips: tips zig-zagged across narrow channels at full force.) Tips are drawn into the channels and run along them (accumulated flow grows downstream). The width of the basin of attraction is the blur applied to `flow` upstream — wider than a few steps.
   - Above / Below: a tip deeper than `ground_thickness` on the wrong side is under the terrain — no ground forces (same rule as collision). Weave has no wrong side.
   - Naming: no parm or attribute named `height_*` / `flow_*` — they would collide with the volume binds' `AT_<bind>_<method>` macros; ground parms are all `ground_*`.
 
@@ -241,6 +243,7 @@ arc_since_spawn, arc_total_since_lateral, arc_total_since_seed += |v·dt|
   - `2` slide — `v = (v - vn·n) × (1 - friction)`.
   - `3` rebound — `v = (v - 2·vn·n) × restitution`.
 - Velocity response is gated on `vn < 0` (only if the tip was moving into the surface).
+- **Sustained contact = drag.** Slide friction is a fixed fraction per frame, so a tip *pressed* into a collider every frame (tropism into the ground) loses `friction` of its speed every frame (0.3 → ×0.7 per frame). Crawling tips slow down until each segment follows the instantaneous force: V-kinks and folded tips. For roots on terrain, hold them with **hug** (offset ≥ ~1 tip radius, so the tube hovers off the collision band), `tropism_strength` ≈ 0 (downhill keeps the slope bias), and/or `friction` 0. Coulomb friction (loss ∝ normal speed) is the candidate model fix — see [todo.md](todo.md).
 
 **Writeback.** Commit `P_new`, `v`, arc attributes.
 
@@ -614,12 +617,12 @@ On `bg_solver` (the Solver SOP), in panel order. **Canonical units:** `base_radi
 | `child_velocity_inherit` | — | 1 | `child.v = parent.v × this` on spawn |
 | **Tropism (built-in)** | | | |
 | `tropism` | — | 0 -1 0 | built-in tropism direction |
-| `tropism_strength` | × r | 1000 | built-in tropism force |
+| `tropism_strength` | × r | 10 | built-in tropism force |
 | **Collisions** | | | |
 | `collision_enable` | toggle | off | collision in `apply` |
 | `collision_snap_enable` | toggle | off | Switch-gate `interior_collision_snap` |
 | `surface_band` | × r | 0 | extra clearance from the collider, on top of the tube radius |
-| `friction` | — | 0.3 | slide response |
+| `friction` | — | 0 | slide response |
 | `restitution` | — | 0.5 | rebound response |
 | **Ground (heightfield)** | | | |
 | `ground_enable` | toggle | on | optional heightfield ground (`height` layer on the objects input) |
@@ -628,24 +631,25 @@ On `bg_solver` (the Solver SOP), in panel order. **Canonical units:** `base_radi
 | `ground_response` | — | slide | None / Stop / Slide / Rebound on ground contact |
 | `ground_outside` | — | none | beyond the terrain: No Ground (fall) / Extend Border |
 | `ground_thickness` | × r | 10 | a tip deeper than this under the ground at the start of a step is under the terrain: ignored, not snapped back |
-| `ground_hug` | toggle | off | spring toward the ground at an offset (`surface` kernel) |
+| `ground_hug` | toggle | on | spring toward the ground at an offset (`surface` kernel) |
 | `ground_hug_strength` | × r | 800 | full hug force, reached at `ground_hug_range` from the target |
-| `ground_hug_offset` | × r | 0 | tube surface to ground: hover height (Above) / cover depth (Below); unused in Weave |
+| `ground_hug_offset` | × r | 1.5 | tube surface to ground: hover height (Above) / cover depth (Below); unused in Weave |
 | `ground_hug_range` | × r | 20 | distance over which the hug ramps from 0 to full |
-| `ground_downhill` | toggle | off | gravity on the ground tangent plane (fall line); zero on flat ground |
+| `ground_downhill` | toggle | on | gravity on the ground tangent plane (fall line); zero on flat ground |
 | `ground_downhill_strength` | × r | 800 | downhill force on a vertical slope |
 | `ground_downhill_exponent` | — | 1 | slope response: × sin(slope)^exp — > 1 favours steep slopes |
 | `ground_flow` | toggle | on | steer up the `flow` layer gradient (generic 0–1 guide layer), along the ground |
 | `ground_flow_strength` | × r | 1000 | flow force × layer weight |
 | `ground_flow_threshold` | — | 0 | layer value where the force starts |
 | `ground_flow_range` | — | 1 | ramp width above the threshold (layer units) |
+| `ground_flow_width` | × r | 10 | full force where the layer rises by 1 over this; proportional below (0 on a channel crest) |
 | **Constraints** | | | |
 | **Avoid** | | | |
 | `avoid_enable` | toggle | off | Switch-gate `avoid` |
 | `avoid_range` | × r | 800 | distance from `avoid_sdf` where steering starts |
 | `avoid_strength` | × r | 3200 | avoid force |
 | **Self Collisions** | | | |
-| `self_collide_enable` | toggle | on | Switch-gate `self_collide` |
+| `self_collide_enable` | toggle | off | Switch-gate `self_collide` |
 | `ancestor_hops` | — | 6 | kin excluded from self-collide (hops each way) |
 | `self_collide_range` | — | 0.4 | contact buffer, × `(r_me + r_other)` |
 | `self_collide_strength` | × r | 1600 | repulsion force |
