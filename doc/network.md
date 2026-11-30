@@ -15,13 +15,13 @@ Tree nodes and attractors share one stream for the grid build and `attract`, the
 ## Outside the solver (setup)
 
 ```
- [Add: root_pt]          [Box: attractor_bounds]    [merge_constraints]      [merge_collision]
-       |                         |                  avoid_sdf, avoid_weight, collision_sdf,
- [AW: set_seed]          [PtsFromVol: scatter]      surface_sdf, density,    response_type
-       |                         |                  light_dir, irradiance,
-       |                  [AW: set_attractor]       damage_field
-       |                         |                          \                  /
-       |                  [switchif1]  <-- $SF==1          [Merge: objects]  (every field, bound by name)
+ [Add: root_pt]          [Box: attractor_bounds]    [merge_constraints]      [merge_collision]    [heightfield chain]
+       |                         |                  avoid_sdf, avoid_weight, collision_sdf,      → OUT_heightfield
+ [AW: set_seed]          [PtsFromVol: scatter]      surface_sdf, density,    response_type        (optional: height,
+       |                         |                  light_dir, irradiance,                         mask, flow…)
+       |                  [AW: set_attractor]       damage_field                                    |
+       |                         |                          \                  /                   /
+       |                  [switchif1]  <-- $SF==1          [Merge: objects]  ←──── OM heightfield ┘  (every field, bound by name)
        |                         |                                 |
        v                         v                                 v
    (input 0)                (input 1)                          (input 2)
@@ -239,6 +239,7 @@ Parms: `collision_enable`, `surface_band`, `friction`, `restitution`; ground: `g
 - Bind (as in `hou/scripts/ocl/refs/inputs.cl`): `#bind volume height float input=1 read optional xformtovoxel resolution voxelsize noforcealign`. `noforcealign` is required when a point kernel reads a volume. H22 volumes have no `worldSample`: SOP → index with `bg_hf_index(P, @height.xformtovoxel)` (P as a **row vector** — verified against VEX `volumesample`, max diff 1.2e-4), then `@height.sample2d(index)` (bilinear). The height doesn't depend on `P.y`.
 - `bg_ground_sdf` (in `biogrowth.cl`): signed distance `(P.y − h) / sqrt(1 + |∇h|²)` (positive above) and normal `(−∂h/∂x, 1, −∂h/∂z)` normalised, from five bilinear heights (central differences, step = `voxelsize_x`). First order: exact on planes, close near the surface where it matters.
 - `ground_side`: **Above** — tips stay above ground; **Below** — sign flipped, tips stay underground; **Weave** — no ground collision.
+- `ground_thickness` (canonical, tip radii, default 10): a tip already deeper than this on the wrong side of the ground **at the start of the step** is under the terrain — the ground ignores it instead of snapping it back to the surface (a root that fell off the edge and grows back underneath stays under). Testing the start, not `P_new`, still catches a fast tip that dives in one frame. `interior_collision_snap` tests the node's current depth.
 - `ground_outside`: **No Ground** (default) — beyond the heightfield bounds (`bg_hf_inside`, index outside `[0, xres] × [0, yres]`) there is no ground, roots fall / grow freely; **Extend Border** — `sample2d` clamps, the border heights extend forever.
 - Assumes the standard heightfield orientation (ground in world XZ, up +Y).
 
@@ -614,6 +615,7 @@ On `bg_solver` (the Solver SOP), in panel order. **Canonical units:** `base_radi
 | `ground_collide` | toggle | on | collide with the ground (radius-aware) |
 | `ground_response` | — | slide | None / Stop / Slide / Rebound on ground contact |
 | `ground_outside` | — | none | beyond the terrain: No Ground (fall) / Extend Border |
+| `ground_thickness` | × r | 10 | a tip deeper than this under the ground at the start of a step is under the terrain: ignored, not snapped back |
 | **Constraints** | | | |
 | **Avoid** | | | |
 | `avoid_enable` | toggle | on | Switch-gate `avoid` |
