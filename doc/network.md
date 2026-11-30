@@ -17,8 +17,8 @@ Tree nodes and attractors share one stream for the grid build and `attract`, the
 ```
  [Add: root_pt]          [Box: attractor_bounds]    [merge_constraints]      [merge_collision]    [heightfield chain]
        |                         |                  avoid_sdf, avoid_weight, collision_sdf,      → OUT_heightfield
- [AW: set_seed]          [PtsFromVol: scatter]      surface_sdf, density,    response_type        (optional: height,
-       |                         |                  light_dir, irradiance,                         mask, flow…)
+ [AW: set_seed]          [PtsFromVol: scatter]      surface_sdf, density,    response_type        (optional layers:
+       |                         |                  light_dir, irradiance,                         height, flow 0–1)
        |                  [AW: set_attractor]       damage_field                                    |
        |                         |                          \                  /                   /
        |                  [switchif1]  <-- $SF==1          [Merge: objects]  ←──── OM heightfield ┘  (every field, bound by name)
@@ -54,6 +54,8 @@ Tree nodes and attractors share one stream for the grid build and `attract`, the
 Indexing: 0-based throughout this doc (matches Houdini's native convention — `opinputpath("../", N)` and the solver's spare-input indices).
 
 **Note on `switchif1` (frame-1 attractor gate).** Temporary bootstrap. The pipeline already supports streaming attractors via `merge_new_attractors` — each frame, Input 1 of the solver is merged in, so in principle new attractors can appear on any frame. The switchif currently clamps this to `$SF == 1` for a one-shot scatter. Relaxing the gate (or replacing Input 1 with an animated source) is how time-additive attractor animation lands. When that happens: if the upstream animated source can re-emit the same point, a dedup step belongs upstream of merge (the solver does not dedup).
+
+**Heightfield layers (optional ground).** The solver binds two 2D layers by name: `height` (the ground) and `flow` — a **generic 0–1 guide layer**: erosion flow, a river mask, a painted mask, remapped to 0–1 and renamed `flow` before the `objects` merge. `mask` is reserved for a future "scatter from map" on `bg_attractors` (where to grow belongs upstream, not in the solver). Lab chain: `heightfield1` → `heightfield_noise1` → `erode` (frozen, writes `flow`) → `blur_flow` → `remap_flow` (0–1) → `del_unused` (keeps `height`, `flow`, `mask`) → `heightfield_xform1` → `OUT_heightfield`; `debug_flow` is a display-only side branch (flow copied to mask).
 
 ---
 
@@ -91,7 +93,7 @@ Indexing: 0-based throughout this doc (matches Houdini's native convention — `
           │                                                    │
    soft contributors (each Switch-gated)                       │ 
           │   [OM: import_objects] ← Input 2                   │ 
-          │   [OpenCL: surface]      → surface_enable          │   (+ ground hug / downhill)
+          │   [OpenCL: surface]      → surface_enable          │   (+ ground hug / downhill / flow)
           │   [OpenCL: density]      → density_enable          │
           │   [OpenCL: photo]        → photo_enable            │
           │   [OpenCL: avoid]        → avoid_enable            │
@@ -141,16 +143,16 @@ Order note: `merge_new_attractors → grid_{bounds,count,scatter} → attract �
 
 **The split-streams invariant.** Tree_node ptnums never change, ever. Topology may only **append** new children to the end of the tree-only stream. No deletes, no reorders, no upstream sorts on tree_nodes. `parent_id` set at spawn time as `@ptnum` stays valid for the lifetime of the tree. Branch autonomy + allometric both freeze velocity rather than killing — preserving this invariant. If you ever need to *delete* a tree_node, either (a) revive stable-id machinery for tree-only, or (b) cascade-delete entire subtrees in a way that preserves remaining ptnums. Don't introduce surprise deletion; the blast group is guarded `active == 0 && is_attractor == 1` precisely to enforce this.
 
-**Feature enable pattern.** Optional kernels (damage sources, soft contributors, velocity modifiers, `murray`, `dominance`) are toggled by **Switch SOPs** bypassing their respective OCL nodes, driven by solver spare parms `<feature>_enable`. When a feature is off, the Switch routes geometry around the node — zero dispatch cost, and the graph self-documents which subsystems are active. In-kernel `_enable` guards are therefore absent from these nodes; the Switch is the single authority. One kernel carries two rules: the `surface_enable` Switch passes when `surface_enable` **or** the ground hug / downhill is on (`ch("../../../surface_enable") || (ground_enable && (ground_hug || ground_downhill))`), and the kernel guards each part with its own flag. Exceptions — rules that are a line inside another kernel use multiply-by-flag instead: `reaction_wood_enable` (murray_propagate), `damage_enable` consumers, `phyllo_enable` / `leonardo_enable` / `vigor_filter_enable` / `dominance_enable` factors in topology. Each bypassed contributor must leave the graph in a valid state (e.g. `force` zero-init is fine because `integrate` consumes & resets it every frame; interior `lateral_pressure` stays 0 if vigor branch never writes to it — which is the desired "disabled" behavior).
+**Feature enable pattern.** Optional kernels (damage sources, soft contributors, velocity modifiers, `murray`, `dominance`) are toggled by **Switch SOPs** bypassing their respective OCL nodes, driven by solver spare parms `<feature>_enable`. When a feature is off, the Switch routes geometry around the node — zero dispatch cost, and the graph self-documents which subsystems are active. In-kernel `_enable` guards are therefore absent from these nodes; the Switch is the single authority. One kernel carries two rules: the `surface_enable` Switch passes when `surface_enable` **or** a ground force is on (`ch("../../../surface_enable") || (ground_enable && (ground_hug || ground_downhill || ground_flow))`), and the kernel guards each part with its own flag. Exceptions — rules that are a line inside another kernel use multiply-by-flag instead: `reaction_wood_enable` (murray_propagate), `damage_enable` consumers, `phyllo_enable` / `leonardo_enable` / `vigor_filter_enable` / `dominance_enable` factors in topology. Each bypassed contributor must leave the graph in a valid state (e.g. `force` zero-init is fine because `integrate` consumes & resets it every frame; interior `lateral_pressure` stays 0 if vigor branch never writes to it — which is the desired "disabled" behavior).
 
 **`parent_id` is now a permanent raw ptnum.** Pre-refactor, `blast_unactive` deleted attractors from the merged stream, shifting tree_node ptnums every frame. The fix at the time was a stable-id indirection (`assign_sids` / `resize_sid_lookup` / `resolve_sid_scatter` / `resolve_parent_id`) rebuilding `parent_id` from a never-reused `parent_stable_id` each frame. The split-streams refactor (2026-04-25) made all of that unnecessary: tree_nodes live on their own stream throughout the solver, topology only appends, and the re-merge puts trees first so their ptnums survive into the next frame's solver input unchanged. `parent_id = @ptnum` at spawn stays valid across all subsequent frames — no resolve chain, no `stable_id` / `parent_stable_id` / `sid_to_ptnum` attributes. See [archive/optimization.md](archive/optimization.md) for the archived stable-id mechanism.
 
 **Three solver inputs (0-based, matches Houdini).**
 - **Input 0** — seed (one-shot, frame-1).
 - **Input 1** — streaming attractors (sim feedback path via `merge_new_attractors`).
-- **Input 2** — **objects**, read-only: every field in one stream (merged outside as `objects`). Fields that steer or modulate: `avoid_sdf` + optional `avoid_weight` (avoid), `surface_sdf` (surface), `density` (density), `light_dir` float3 (photo), `irradiance` (branch autonomy), `damage_field` (damage source). Collision: `collision_sdf` + optional `response_type` (`apply`, `interior_collision_snap`). Optional heightfield ground: the `height` layer (native volume, `apply`, `interior_collision_snap`, `surface`; next: `avoid`, `density` via `flow`).
+- **Input 2** — **objects**, read-only: every field in one stream (merged outside as `objects`). Fields that steer or modulate: `avoid_sdf` + optional `avoid_weight` (avoid), `surface_sdf` (surface), `density` (density), `light_dir` float3 (photo), `irradiance` (branch autonomy), `damage_field` (damage source). Collision: `collision_sdf` + optional `response_type` (`apply`, `interior_collision_snap`). Optional heightfield ground: native 2D layers `height` (`apply`, `interior_collision_snap`, `surface`) and `flow` (`surface`).
 
-**One stream, bound by name.** Inside the solver a single Object Merge, `import_objects` (`opinputpath("../..", 2)`), feeds Input 1 of every kernel that reads a field; each kernel binds only its own fields by name, so a field can't reach the wrong kernel. (Until 2026-11-27 constraints and collisions came in on separate inputs 2 and 3 as a safety measure; name-based binds make that unnecessary, and the optional heightfield ground needs the same stream to reach `apply`, `surface` and `density`.) Every bind is `optional` (except `avoid_sdf`, whose node is Switch-gated): an unwired field makes its consumer a no-op.
+**One stream, bound by name.** Inside the solver a single Object Merge, `import_objects` (`opinputpath("../..", 2)`), feeds Input 1 of every kernel that reads a field; each kernel binds only its own fields by name, so a field can't reach the wrong kernel. (Until 2026-11-27 constraints and collisions came in on separate inputs 2 and 3 as a safety measure; name-based binds make that unnecessary, and the optional heightfield ground needs the same stream to reach `apply`, `interior_collision_snap` and `surface`.) Every bind is `optional` (except `avoid_sdf`, whose node is Switch-gated): an unwired field makes its consumer a no-op.
 
 ### merge_new_attractors
 Combines prev-frame geometry (tree nodes + surviving attractors from the previous frame's output) with the Input 1 attractor set. Only merges on frame 1 via Switch-If (`$SF == 1`) outside the solver. Tree-first ordering is preserved across the merge so tree_node ptnums stay at the front of the stream.
@@ -190,7 +192,9 @@ Attract owns the `att_*` accumulator exclusively. Writes to interior nodes are h
 - **Heightfield ground** (`ground_enable`, optional `height` layer; same sampling as `apply`: `bg_hf_index` + `sample2d`, `bg_ground_sdf`, `ground_side` flips sign and normal for Below, `ground_outside` as in `apply`):
   - **Hug** (`ground_hug`) — a spring along the ground normal toward a target distance, zero at the target, saturating at `ground_hug_range`: `f = −n × ground_hug_strength × clamp((sd − target) / ground_hug_range, −1, 1)`. Above / Below: `target = pscale + ground_hug_offset` — radius-aware like `apply`'s band, the tube surface hovers (Above) or stays buried (Below) at the offset; with collision on, an offset below `surface_band` just rests on the collision. Weave: `target = 0`, the centerline pulled onto the surface from both sides.
   - **Downhill** (`ground_downhill`) — gravity projected on the ground's tangent plane (the fall line): `down = (0, −1, 0) + n.y · n` (unflipped normal), `|down| = sin(slope)`, so it vanishes on flat ground; `f = normalize(down) × ground_downhill_strength × sin(slope)^ground_downhill_exponent`. Growth runs down slopes and gathers in valleys even where attractors are sparse. A down `tropism` with a sliding contact already yields part of this; downhill is the tangential part alone, on its own knob (roots follow slopes without pressing into the ground).
+  - **Flow** (`ground_flow`, optional `flow` layer) — up the gradient of the generic 0–1 guide layer: central differences of `flow` in x / z (one voxel each way), **projected on the tangent plane** so it never pushes into or off the ground (no fight with hug / collision), unit direction × `ground_flow_strength` × `clamp((flow − ground_flow_threshold) / ground_flow_range, 0, 1)`. Tips are drawn into the channels and run along them (accumulated flow grows downstream). Skipped where the layer change over two voxels is < 1e-5 (plateaus, inside a saturated band). The width of the basin of attraction is the blur applied to `flow` upstream.
   - Above / Below: a tip deeper than `ground_thickness` on the wrong side is under the terrain — no ground forces (same rule as collision). Weave has no wrong side.
+  - Naming: no parm or attribute named `height_*` / `flow_*` — they would collide with the volume binds' `AT_<bind>_<method>` macros; ground parms are all `ground_*`.
 
 **self_collide (OpenCL @KERNEL) — tip-only self-repulsion.** Tips-only filter. 27-cell search over the same grid as attract. For each candidate: distance check first (`d2 < (r_me + r_other)²`), then bidirectional `parent_id` walk up to `ancestor_hops` levels — skip if either chain reaches the other. Force = Σ `normalize(delta) × (1 - smoothstep(0, r_sum, d))`, scaled by `self_collide_strength`, atomic-added into `force`. Unit-dir contract opt-out (sum of weighted vectors; multiple near neighbours push harder than one). Per-node radius: `f@pscale` — on interior nodes, written by `murray_finalize` each frame as `(Σ r_child^p)^(1/p)`; on tips, keeps its spawn-time value (seed=`base_radius`; mainline inherits unchanged; lateral multiplies by `taper_decay`). `parent_id` is permanently valid post-split-streams — no per-frame resolve needed.
 
@@ -249,7 +253,7 @@ Parms: `collision_enable`, `surface_band`, `friction`, `restitution`; ground: `g
 - `ground_thickness` (canonical, tip radii, default 10): a tip already deeper than this on the wrong side of the ground **at the start of the step** is under the terrain — the ground ignores it instead of snapping it back to the surface (a root that fell off the edge and grows back underneath stays under). Testing the start, not `P_new`, still catches a fast tip that dives in one frame. `interior_collision_snap` tests the node's current depth.
 - `ground_outside`: **No Ground** (default) — beyond the heightfield bounds (`bg_hf_inside`, index outside `[0, xres] × [0, yres]`) there is no ground, roots fall / grow freely; **Extend Border** — `sample2d` clamps, the border heights extend forever.
 - Assumes the standard heightfield orientation (ground in world XZ, up +Y).
-- Soft ground forces — **hug** and **downhill** — live in `surface` (see [VDB contributor pattern](#vdb-contributor-pattern)); collision here stays the last word on penetration.
+- Soft ground forces — **hug**, **downhill** and **flow** — live in `surface` (see [VDB contributor pattern](#vdb-contributor-pattern)); collision here stays the last word on penetration.
 
 **Why collision stays fused in apply.** It is a *position resolver*, not a force: it must run after the step (tests the post-step `P_new`), needs `v` / `P_new` register-resident across snap + response, and writes attributes no contributor touches. Avoid, by contrast, fits the contributor contract and lives in its own kernel ([archive/avoid.md](archive/avoid.md)).
 
@@ -606,11 +610,11 @@ On `bg_solver` (the Solver SOP), in panel order. **Canonical units:** `base_radi
 | `max_speed` | × r | 160 | velocity clamp; ≥ `step_size / dt` or topology never spawns |
 | `damping` | — | 1 | `v × (1 − damping·dt)`; keep < 1/dt |
 | **Attractors** | | | |
-| `attract_strength` | × r | 1600 | attract force on the winning node |
+| `attract_strength` | × r | 500 | attract force on the winning node |
 | `child_velocity_inherit` | — | 1 | `child.v = parent.v × this` on spawn |
 | **Tropism (built-in)** | | | |
 | `tropism` | — | 0 -1 0 | built-in tropism direction |
-| `tropism_strength` | × r | 2000 | built-in tropism force |
+| `tropism_strength` | × r | 1000 | built-in tropism force |
 | **Collisions** | | | |
 | `collision_enable` | toggle | off | collision in `apply` |
 | `collision_snap_enable` | toggle | off | Switch-gate `interior_collision_snap` |
@@ -624,16 +628,20 @@ On `bg_solver` (the Solver SOP), in panel order. **Canonical units:** `base_radi
 | `ground_response` | — | slide | None / Stop / Slide / Rebound on ground contact |
 | `ground_outside` | — | none | beyond the terrain: No Ground (fall) / Extend Border |
 | `ground_thickness` | × r | 10 | a tip deeper than this under the ground at the start of a step is under the terrain: ignored, not snapped back |
-| `ground_hug` | toggle | on | spring toward the ground at an offset (`surface` kernel) |
+| `ground_hug` | toggle | off | spring toward the ground at an offset (`surface` kernel) |
 | `ground_hug_strength` | × r | 800 | full hug force, reached at `ground_hug_range` from the target |
 | `ground_hug_offset` | × r | 0 | tube surface to ground: hover height (Above) / cover depth (Below); unused in Weave |
 | `ground_hug_range` | × r | 20 | distance over which the hug ramps from 0 to full |
-| `ground_downhill` | toggle | on | gravity on the ground tangent plane (fall line); zero on flat ground |
+| `ground_downhill` | toggle | off | gravity on the ground tangent plane (fall line); zero on flat ground |
 | `ground_downhill_strength` | × r | 800 | downhill force on a vertical slope |
 | `ground_downhill_exponent` | — | 1 | slope response: × sin(slope)^exp — > 1 favours steep slopes |
+| `ground_flow` | toggle | on | steer up the `flow` layer gradient (generic 0–1 guide layer), along the ground |
+| `ground_flow_strength` | × r | 1000 | flow force × layer weight |
+| `ground_flow_threshold` | — | 0 | layer value where the force starts |
+| `ground_flow_range` | — | 1 | ramp width above the threshold (layer units) |
 | **Constraints** | | | |
 | **Avoid** | | | |
-| `avoid_enable` | toggle | on | Switch-gate `avoid` |
+| `avoid_enable` | toggle | off | Switch-gate `avoid` |
 | `avoid_range` | × r | 800 | distance from `avoid_sdf` where steering starts |
 | `avoid_strength` | × r | 3200 | avoid force |
 | **Self Collisions** | | | |
