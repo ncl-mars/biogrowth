@@ -11,12 +11,14 @@ Native heightfield support in the solver — **optional**: with no heightfield c
 - **Helper** `bg_ground(height, P)` in `biogrowth.cl` (added — backward compatible): signed distance `(P.y − h) / sqrt(1 + |∇h|²)` (positive above ground) + ground normal, from bilinear samples of the 2D `height` layer and a finite-difference gradient.
 - **Kernels** gain an optional `#bind volume height` (native volume, not VDB):
   - `apply` + `interior_collision_snap`: collision against `min(collision_sdf, ground)` — existing stop / slide / bounce response, radius-aware band.
-  - `surface`: hug the terrain at an offset (hover height or depth).
+  - ~~`surface`: hug the terrain at an offset (hover height or depth)~~ — landed, with downhill (below).
   - `avoid`: optional steering before contact.
-  - `density`: optional 2D `flow` layer (HeightField Erode) — gradient in the ground plane, roots follow drainage lines.
-- **Solver parms** (tip radii): `ground_enable`; side **Above** (collide above ground, hug the ground) / **Below** (collide underground, hug a target depth) / **Weave** (no collision, pulled toward the surface from both sides); offset; response; per-use toggles collide / hug / avoid / flow.
+  - `density`: optional 2D `flow` layer (HeightField Erode) — gradient in the ground plane, roots follow drainage lines. One generic guide layer name, fixed in the kernel's `#bind`: the mask of choice (`flow`, `river`…) is renamed to it in SOPs before the objects merge.
+  - ~~**Downhill bias**~~ (new rule, in `surface`) — landed: gravity projected on the ground's tangent plane (fall line), × sin(slope)^exponent, zero on flat ground.
+- **Solver parms** (tip radii): `ground_enable`; side **Above** (collide above ground, hug the ground) / **Below** (collide underground, hug a target depth) / **Weave** (no collision, pulled toward the surface from both sides); offset; response; outside terrain; thickness; per-use toggles collide / hug / avoid / flow / downhill.
 - **`mask` stays out of the solver** → a "scatter from map" option on the `bg_attractors` subnet. Later masks: rock / hardness → collision response (`response_type` / `avoid_weight`); shade → `irradiance`.
-- **Stages**: ~~(1) single objects input~~, ~~(2) OpenCL heightfield probe~~ (works: `noforcealign` + row-vector `xformtovoxel` + `sample2d`), ~~(3) ground collision~~ (`apply`, `interior_collision_snap`, outside-terrain option) — landed, see changelog. Next: (4) hug / avoid / flow; (5) test terrain at scene scale + docs.
+- **First production use**: the portfolio's site (`D:\Web\portfolio`, its `doc/biogrowth-terrain.md`): a 2 km heightfield in metres (2048², ~1 m / texel), roots over 1.3–2 km², ~100k nodes, hundreds of thousands of attractors, branches readable from 3–5 m wide, rasterized from above as half-buried relief. The lab terrain stays procedural (no DEM in this repo — keep it light), sized in metres for that regime.
+- **Stages**: ~~(1) single objects input~~, ~~(2) OpenCL heightfield probe~~ (works: `noforcealign` + row-vector `xformtovoxel` + `sample2d`), ~~(3) ground collision~~ (`apply`, `interior_collision_snap`, outside-terrain option, thickness), (4) ~~hug + downhill~~ (`surface`) — landed, see changelog. Next: (4) avoid (optional) / flow; (5) lab terrain in metres + docs.
 
 ### 2. Use in other projects (no HDA)
 - **Package** per user (`%APPDATA%/SideFX/houdini22.0/packages/biogrowth.json` → repo `hou/package/`) — live: every project compiles against the repo's `biogrowth.cl` on the checked-out branch.
