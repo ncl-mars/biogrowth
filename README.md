@@ -133,7 +133,7 @@ rm "$APPDATA/SideFX/houdini22.0/packages/biogrowth.json"
 
 ## Status
 
-All rules above are landed on `develop`, with a public output contract for shading and canonical units (one preset works at any scene size). Next: an optional heightfield ground native to the solver (roots following terrain: collision, hugging, flow), use in other projects (Import / Publish), a full render setup — see [doc/todo.md](doc/todo.md).
+All rules above are landed on `develop`, with a public output contract for shading and canonical units (one preset works at any scene size). An optional heightfield ground is native to the solver (roots following terrain: collision, hug, downhill, flow; attractors scattered from a map). Next: use in other projects (Import / Publish), a full render setup — see [doc/todo.md](doc/todo.md).
 
 ## Requirements
 

@@ -57,7 +57,9 @@ Indexing: 0-based throughout this doc (matches Houdini's native convention — `
 
 **Note on `switchif` (frame-1 attractor gate, after `bg_attractors` so both sources are gated).** Temporary bootstrap. The pipeline already supports streaming attractors via `merge_new_attractors` — each frame, Input 1 of the solver is merged in, so in principle new attractors can appear on any frame. The switchif currently clamps this to `$SF == 1` for a one-shot scatter. Relaxing the gate (or replacing Input 1 with an animated source) is how time-additive attractor animation lands. When that happens: if the upstream animated source can re-emit the same point, a dedup step belongs upstream of merge (the solver does not dedup).
 
-**Heightfield layers (optional ground).** The solver binds two 2D layers by name: `height` (the ground) and `flow` — a **generic 0–1 guide layer**: erosion flow, a river mask, a painted mask, remapped to 0–1 and renamed `flow` before the `objects` merge. `mask` stays out of the solver: it drives `bg_attractors`' Scatter From Map (where to grow belongs upstream). Lab chain: `heightfield1` → `heightfield_noise1` → `erode` (frozen, writes `flow`) → `blur_flow` → `remap_flow` (0–1) → `del_unused` (keeps `height`, `flow`, `mask`) → `heightfield_xform1` → `OUT_heightfield`; `debug_flow` is a display-only side branch (flow copied to mask).
+**Heightfield layers (optional ground).** The solver binds two 2D layers by name: `height` (the ground) and `flow` — a **generic 0–1 guide layer**: erosion flow, a river mask, a painted mask, remapped to 0–1 and renamed `flow` before the `objects` merge. `mask` stays out of the solver: it drives `bg_attractors`' Scatter From Map (where to grow belongs upstream). Lab chain: `heightfield1` → `heightfield_noise1` → `erode` (frozen, writes `flow`) → `blur_flow` → `remap_flow` (0–1) → `del_unused` (keeps `height`, `flow`, `mask`) → `heightfield_xform1` (identity) → `OUT_heightfield`; `debug_flow` is a display-only side branch (flow copied to mask).
+
+**Lab scale.** The terrain sets it: the default heightfield, 1000 × 1000 (1 km), untransformed, in metres — `base_radius` 0.78125 m (step ≈ 3.1 m, perception ≈ 62.5 m), root systems a few hundred metres across. World-unit parms outside the solver (seeds, attractor bounds / scatter / map lift, collider geometry, VDB voxel sizes, mesh-chain lengths) follow the same scale; the panel is canonical, so finer roots on the same terrain = a smaller `base_radius` alone.
 
 ---
 
@@ -558,7 +560,7 @@ On `bg_solver` (the Solver SOP), in panel order. **Canonical units:** `base_radi
 | `step_size` | × r | 4 | arc length between spawned nodes (segment length) |
 | `kill_radius` | × r | 16 | attractor removal distance |
 | **Shape** | | | |
-| `base_radius` | **world** | 0.0003125 | tip tube radius in world units — **the canonical unit**; keep ≤ ½ `perception_radius` in effect (canonical `perception_radius` ≥ 2) |
+| `base_radius` | **world** | 0.78125 | tip tube radius in world units — **the canonical unit**; keep ≤ ½ `perception_radius` in effect (canonical `perception_radius` ≥ 2) |
 | `taper_decay` | — | 0.8 | lateral birth radius = `base_radius × taper_decay` |
 | `max_laterals_per_node` | — | 3 | cap on laterals per node |
 | `lateral_base_threshold` | × r | 1600 | accumulated pull needed to sprout a lateral at depth 0 |
