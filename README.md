@@ -84,12 +84,13 @@ hou/
   biogrowth.hiplc                          Main scene
   package/                                 Houdini package root (goes on HOUDINI_PATH)
     biogrowth.json                         Package file template
-    ocl/include/biogrowth/biogrowth.cl     Shared OpenCL helpers (grid, atomics, clamp) — #include <biogrowth/biogrowth.cl>
-  scripts/ocl/sop/biogrowth_*.cl           Copies of the OpenCL node snippets
-  scripts/vex/sop/biogrowth_*.vfl          Copies of the VEX wrangle snippets
+    ocl/include/biogrowth/biogrowth.cl     Shared OpenCL helpers (grid, atomics, ground) — #include <biogrowth/biogrowth.cl>
+  scripts/ocl/include/                     Generic OpenCL libraries used by the lab scene's setup kernels ($HIP includes)
+  scripts/ocl/refs/                        OpenCL reference snippets (binding patterns)
+  scripts/vex/                             Generic VEX libraries
 ```
 
-The running code lives in node snippets inside the `.hiplc`. The files under `scripts/ocl/sop/` and `scripts/vex/sop/` are copies for review and version control; Houdini never loads them. Only the package's `ocl/include/` is compiled in.
+The running code lives in node snippets inside the `.hiplc` — there are no separate copies to keep in sync. Only the package's `ocl/include/` is shared across projects.
 
 ## Houdini package
 

@@ -45,7 +45,6 @@ The ground landed (collision, hug, downhill, flow, scatter from map — see chan
 - **More layers**: rock / hardness → collision response (`response_type` / `avoid_weight`); shade → `irradiance`; seeds from a map (like attractors).
 
 ## Housekeeping
-- **Delete the drifted tracking copies** (`hou/scripts/ocl/sop/`, `hou/scripts/vex/sop/`): the `.hiplc` is readable directly, and the code shouldn't be visible on the remote. Update the README layout when doing it.
 - `bg_output`: drop the empty `attractors` group carried from `split_attractors` (Group Delete after `strip_internal`).
 - `tree_passes` is two serial VEX loops over all points — move to OpenCL if it shows in the profiler at high node counts.
 

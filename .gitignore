@@ -9,6 +9,13 @@ hou/geo/
 hou/*.hiplc.bak
 hou/*.hip.bak
 
+# Kept local, out of the repo: snippet copies (the code lives in the .hiplc),
+# SideFX's own OpenCL headers (ship with Houdini), profiler captures
+hou/scripts/ocl/sop/
+hou/scripts/vex/sop/
+hou/scripts/ocl/hou_lib/
+hou/perfs/
+
 # Heavy output folders
 geo/
 assets/
