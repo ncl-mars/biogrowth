@@ -21,7 +21,7 @@ Tree nodes and attractors share one stream for the grid build and `attract`, the
        |                         |   OM heightfield2 light_dir, irradiance,                        height, flow 0–1)
        |                  [bg_attractors] ←┘        damage_field                                    |
        |                  source: points | map              \                  /                   /
-       |                  (emits once: Start Frame)        [Merge: objects]  ←──── OM heightfield ┘  (every field, bound by name)
+       |                  (emits once: Start Frame)        [bg_objects]      ←──── OM heightfield ┘  (every field, bound by name)
        |                         |                                 |
        v                         v                                 v
    (input 0)                (input 1)                          (input 2)
@@ -153,7 +153,7 @@ Order note: `merge_new_attractors → grid_{bounds,count,scatter} → attract �
 **Three solver inputs (0-based, matches Houdini).**
 - **Input 0** — seed (one-shot, frame-1).
 - **Input 1** — streaming attractors (sim feedback path via `merge_new_attractors`).
-- **Input 2** — **objects**, read-only: every field in one stream (merged outside as `objects`). Fields that steer or modulate: `avoid_sdf` + optional `avoid_weight` (avoid), `surface_sdf` (surface), `density` (density), `light_dir` float3 (photo), `irradiance` (branch autonomy), `damage_field` (damage source). Collision: `collision_sdf` + optional `response_type` (`apply`, `interior_collision_snap`). Optional heightfield ground: native 2D layers `height` (`apply`, `interior_collision_snap`, `surface`) and `flow` (`surface`).
+- **Input 2** — **objects**, read-only: every field in one stream (merged by `bg_objects`, which warns on names no rule reads). Fields that steer or modulate: `avoid_sdf` + optional `avoid_weight` (avoid), `surface_sdf` (surface), `density` (density), `light_dir` float3 (photo), `irradiance` (branch autonomy), `damage_field` (damage source). Collision: `collision_sdf` + optional `response_type` (`apply`, `interior_collision_snap`). Optional heightfield ground: native 2D layers `height` (`apply`, `interior_collision_snap`, `surface`) and `flow` (`surface`).
 
 **One stream, bound by name.** Inside the solver a single Object Merge, `import_objects` (`opinputpath("../..", 2)`), feeds Input 1 of every kernel that reads a field; each kernel binds only its own fields by name, so a field can't reach the wrong kernel. (Until 2026-11-27 constraints and collisions came in on separate inputs 2 and 3 as a safety measure; name-based binds make that unnecessary, and the optional heightfield ground needs the same stream to reach `apply`, `interior_collision_snap` and `surface`.) Every bind is `optional` (except `avoid_sdf`, whose node is Switch-gated): an unwired field makes its consumer a no-op.
 

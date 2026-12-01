@@ -35,14 +35,14 @@ BioGrowth follows the layout of Houdini's SOP solvers (MPM, FLIP, Vellum): **sou
 ```
 seed points ──────────────► bg_seeds ───────┐
 attractor points/terrain ─► bg_attractors ──┼─► bg_solver ─► bg_output ─► bg_surface ─► mesh
-your merge of fields ──────────(3rd input)─► ┘                    └─► leftover attractors (out 2)
+fields + terrain ──────────► bg_objects ─────┘                    └─► leftover attractors (out 2)
 ```
 
 | Node | Role |
 |---|---|
 | `bg_seeds` | turns points into seeds (where growth starts) |
 | `bg_attractors` | turns points — or a heightfield map — into attractors (where growth goes) |
-| (your Merge) | every field that steers — VDBs and an optional heightfield — into `bg_solver`'s third input |
+| `bg_objects` | every field that steers, on three inputs (Constraints, Colliders, Heightfield) → one stream for the solver; **warns on misnamed, unnamed or duplicate fields** |
 | `bg_solver` | the Solver SOP; all tuning happens on its panel |
 | `bg_output` | separates the tree from the leftover attractors (out 2), builds the public output contract, strips internals |
 | `bg_surface` | sweeps the polylines into tubes with stable frames and UVs |
@@ -100,7 +100,7 @@ Sizing the cloud: attractors closer together than `kill_radius` are consumed tog
 
 ## 6. Objects — fields that steer
 
-Everything that steers or limits growth arrives through **one Merge — yours — into the solver's third input**. Each rule binds its field **by name**, so a field can't reach the wrong rule — and a misnamed field is **silently ignored** (the rule just does nothing). Check names first when a rule seems dead.
+Everything that steers or limits growth arrives through **`bg_objects`** (inputs: Constraints, Colliders, Heightfield — for organising; the solver binds by name whatever the input) into the solver's third input. A misnamed field would be silently ignored by the solver, so `bg_objects` **warns** on any name the solver doesn't read, unnamed primitives and duplicates. It sits outside the solver, so the check costs nothing per frame.
 
 | Field (primitive `name`) | Type | Used by | Effect | Panel folder |
 |---|---|---|---|---|
@@ -250,7 +250,7 @@ Why hug instead of tropism: a tip **pressed** into the ground every frame trigge
 
 | Symptom | Likely cause → fix |
 |---|---|
-| A rule does nothing | field misnamed (silently ignored), rule toggle off, or field not in the `objects` Merge |
+| A rule does nothing | read `bg_objects`' warnings (misnamed field); rule toggle off; field not wired into `bg_objects` |
 | Changes don't show | edits inside the solver don't dirty its cache → **Reset Simulation** on `bg_solver` |
 | Nothing grows | `max_speed` below `step_size` / frame time; no attractor within `perception_radius` of a seed; seeds on frame 1 missing |
 | Kinks and folded tips on a surface | contact drag: tips pressed into a collider every frame lose speed to friction every frame → hold them with Ground Hug, tropism ≈ 0, `friction` 0 |
