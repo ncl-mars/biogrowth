@@ -41,7 +41,7 @@ Tree nodes and attractors share one stream for the grid build and `attract`, the
                                           |
                                      [Orientation Along Curve: frames]  (N = tangent, up)
                                           |
-                                     [Sweep: sweep2]  (Round Tube; radius 1 × pscale; Compute UVs)
+                                     [Sweep: sweep2]  (Round Tube; radius scale_radius × pscale; Compute UVs)
                                           |
                                      [AW vertex: uv_from_dist_root]  (v = dist_root × v_scale)
                                           |
@@ -463,7 +463,7 @@ Parms: `phyllo_enable`, `phyllo_angle`, `leonardo_enable`, `lateral_pitch`, `lat
 
 Per-frame tube meshing outside the solver: `offset_lateral_start → polypath → resample → frames → sweep2 → uv_from_dist_root`.
 - **No radius blur, no edge smoothing** (removed 2026-11-27 — renders cleaner without). The Attribute Blur on `pscale` dated from the integer-Murray / `taper_decay = 1` era, when it hid single-node radius spikes; at junctions it bled the parent's radius into the lateral's first points (tucked inside the parent by `offset_lateral_start`) and produced collars. Branch collars, if wanted, are a deliberate flare (see [todo.md](todo.md)).
-- **Radius**: `pscale` is the real tube radius in world units (Murray-driven); Sweep radius = 1, so Sweep reads `pscale` directly (Transform Using Curve Point Attributes). No render-side scale.
+- **Radius**: `pscale` is the real tube radius in world units (Murray-driven); Sweep reads it directly (Transform Using Curve Point Attributes), × Sweep Radius = `bg_surface`'s `scale_radius` (default 1). `scale_radius` is a mesh-only look control: the solver and its collisions keep the unscaled radius (> 1 tubes dig into colliders and the ground, < 1 they float).
 - **Frames**: `frames` (Orientation Along Curve) writes `N` (tangent) + `up`, parallel-transported. Required: Sweep follows Houdini's instancing rules — without `N` it orients cross-sections by `v`, and interior nodes have `v = 0` (degenerate, bow-tie sections). The same frame is the base for non-round sections (vec3 `scale`, see [todo.md](todo.md)).
 - **UVs**: Sweep's convention is **u around the tube, v along the curve**. Sweep's Compute UVs gives u (0–1, Length-Weighted UVs **off** — on, it produced u in the 1e7–1e8 range at these radii); `uv_from_dist_root` (vertex wrangle) overrides `v = dist_root × v_scale` (default `1 / (2π · base_radius)`, square texels at tip radius). Continuous across junctions and attached to frozen nodes, so textures neither stretch nor swim as the tree grows — Sweep's own along-curve v restarts wherever polypath splits a chain, e.g. when a new lateral appears. The wrangle reads `dist_root` with `point(0, "dist_root", @ptnum)`: in a vertex wrangle a typed `f@` binding creates an empty vertex attribute instead of falling back to the point one.
 - **Junctions**: `offset_lateral_start` reads `i@is_lateral_start` and tucks each lateral's first vertex inside the parent tube to hide Y-junction seams. Watertight junctions (`sweep → VDB from Polygons → Convert VDB`) are on the [roadmap](todo.md).

@@ -20,9 +20,10 @@ How to set up, drive and read a BioGrowth simulation in your own Houdini scenes.
 
 ## 1. Quick start
 
-1. **Install the package** — one JSON file in your Houdini preferences, so kernels can `#include <biogrowth/biogrowth.cl>` from any project. Steps, checks and rollback in the [README](../README.md#houdini-package).
+1. **Install the package** — one JSON file in your Houdini preferences: kernels can `#include <biogrowth/biogrowth.cl>` from any project, and the Tab menu gets *BioGrowth → Import / Publish BioGrowth Kit*. Steps, checks and rollback in the [README](../README.md#houdini-package).
 2. **Open the lab scene** `hou/biogrowth.hiplc` and go to `/obj/SCA`.
 3. **Play from frame 1.** Three seeds grow roots across a 1 km eroded terrain, drawn into its drainage channels.
+4. **In your own scene:** Tab → *BioGrowth* → *Import BioGrowth Kit* inside a Geometry node — see [In your own scene](#2-the-network-at-a-glance).
 
 Requirements: Houdini 22 with an OpenCL device (GPU recommended — about 1 s/frame at 800k tree nodes on an RTX 4090).
 
@@ -48,6 +49,8 @@ fields + terrain ──────────► bg_objects ─────┘
 | `bg_surface` | sweeps the polylines into tubes with stable frames and UVs |
 
 When a node exposes an `OUT_*` null (`OUT_heightfield`, `OUT_tree_nodes`…), read it elsewhere through an **Object Merge** rather than a long wire.
+
+**In your own scene.** These six nodes are the **kit**. Inside any Geometry node, **Tab → BioGrowth → Import BioGrowth Kit** loads them, wired together and centred in the view; plug your geometry into `bg_seeds` (Seed Points), `bg_attractors` (Points, or Heightfield) and `bg_objects`. Import refuses if the network already holds a `bg_*` node — the kit nodes reference each other by name. **Publish BioGrowth Kit** saves every `bg_*` node of the current network back as the kit (`hou/package/networks/biogrowth_kit.cpio`), so an improvement made on a shot reaches the next Import; its confirmation lists any reference that points outside the kit, which would break elsewhere. A scene that already holds the kit is not updated by a Publish: delete its `bg_*` nodes, Import, re-plug.
 
 ## 3. Units: one number sets the scale
 
@@ -149,7 +152,7 @@ The terrain is assumed in its standard orientation: ground in world XZ, up +Y.
 
 ## 8. The solver panel
 
-Four tabs. **Sim** holds the Solver SOP's own settings (Reset Simulation, start frame, substeps, cache); the other three are BioGrowth's. Every parameter, with its unit, scene value and notes: [network.md › Solver parameters](network.md#solver-parameters).
+Four tabs. **Sim** holds the Solver SOP's own settings (Reset Simulation, start frame, substeps, cache); the other three are BioGrowth's. Hover a parameter for its tooltip — what it does, and its unit. Every parameter, with its unit, scene value and notes: [network.md › Solver parameters](network.md#solver-parameters).
 
 **Growth — the rules.** Each rule is a toggle plus a few knobs.
 
@@ -217,7 +220,7 @@ offset_lateral_start → polypath → resample → frames → sweep2 → uv_from
 - **`polypath`** fuses the parent→child segments into continuous curves.
 - **`resample`** — `resample_length` on `bg_surface`, world units (around a step).
 - **`frames`** (Orientation Along Curve) gives every point a stable `N` (tangent) and `up`, parallel-transported — no flips, no twist. **Required**: Sweep orients sections by `N` and falls back to `v`, which is 0 on all but the tips.
-- **`sweep2`** reads `pscale` as the radius (Sweep radius = 1).
+- **`sweep2`** reads `pscale` as the radius, × **Scale Radius** on `bg_surface` (default 1) — a look control on a cached sim, mesh only: the solver and its collisions keep the unscaled radius, so above 1 tubes dig into the ground and colliders, below 1 they float.
 - **`uv_from_dist_root`** — u runs around the tube (from Sweep), v = `dist_root` × `v_scale` along it: continuous across junctions and attached to the wood, so textures neither stretch nor swim as the tree grows. `v_scale` defaults to square texels at tip radius. u is 0–1 around every tube, so texels widen on thick branches; for constant density, multiply u by `pscale / base_radius` in the shader.
 
 Every output-contract attribute reaches the mesh points.

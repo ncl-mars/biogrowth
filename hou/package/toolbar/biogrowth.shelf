@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<shelfDocument>
+  <!-- BioGrowth Tab menu tools: SOP network editor, Tab > BioGrowth. No shelf tab (no <toolshelf>).
+       The code is in $BIOGROWTH/scripts/python/biogrowth_kit.py. -->
+
+  <!-- Load the kit (the bg_* nodes) into this network. -->
+  <tool name="biogrowth_import_kit" label="Import BioGrowth Kit" icon="SOP_subnet">
+    <toolMenuContext name="network">
+      <contextNetType>SOP</contextNetType>
+    </toolMenuContext>
+    <toolSubmenu>BioGrowth</toolSubmenu>
+    <script scriptType="python"><![CDATA[import biogrowth_kit
+biogrowth_kit.import_kit(kwargs)]]></script>
+  </tool>
+
+  <!-- Save every bg_* node of this network as the kit. -->
+  <tool name="biogrowth_publish_kit" label="Publish BioGrowth Kit" icon="SOP_subnet">
+    <toolMenuContext name="network">
+      <contextNetType>SOP</contextNetType>
+    </toolMenuContext>
+    <toolSubmenu>BioGrowth</toolSubmenu>
+    <script scriptType="python"><![CDATA[import biogrowth_kit
+biogrowth_kit.publish_kit(kwargs)]]></script>
+  </tool>
+</shelfDocument>

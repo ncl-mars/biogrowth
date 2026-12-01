@@ -12,13 +12,14 @@ It is not a tree generator — no species library, no foliage, no game export. I
 - **Terrain, natively** — an optional Houdini heightfield as the ground, no VDB conversion: roots held above or below it, or weaving through it; hugging, downhill along slopes, channels followed from any 0–1 layer; attractors scattered from a map.
 - **One number sets the scale** — canonical units: only the tip radius is in world units, so a look carries over from a perfume bottle to a hillside.
 - **Made to be shaded** — a stable output contract on Houdini conventions (`v`, `pscale`, `id`, `age`, distances along the tree, growth rate, dead-wood mask…), raw units, velocity blur on growing tips; tube meshing with stable frames and arc-length UVs that don't swim.
-- **Portable** — a Houdini package; any project can use the solver.
+- **Portable** — a Houdini package: import the six-node kit into any scene from the Tab menu, publish improvements back.
 
 ## Quick start
 
 1. Install the [Houdini package](#houdini-package) (one JSON file in your preferences).
 2. Open `hou/biogrowth.hiplc`, go to `/obj/SCA`.
 3. Play from frame 1: three seeds grow roots across a 1 km eroded terrain, drawn into its drainage channels.
+4. In your own scene: inside a Geometry node, Tab → *BioGrowth* → *Import BioGrowth Kit*.
 
 Then read the **[User Guide](doc/guide.md)** — setting up seeds, attractors, fields and terrain, the solver panel, the output contract, meshing, recipes and troubleshooting.
 
@@ -63,18 +64,21 @@ hou/
   package/                                 Houdini package root (goes on HOUDINI_PATH)
     biogrowth.json                         Package file template
     ocl/include/biogrowth/biogrowth.cl     Shared OpenCL helpers — #include <biogrowth/biogrowth.cl>
+    networks/biogrowth_kit.cpio            The kit: the six bg_* nodes, published from the lab
+    toolbar/biogrowth.shelf                Tab menu tools: Import / Publish BioGrowth Kit (no shelf tab)
+    scripts/python/biogrowth_kit.py        Their code
   scripts/ocl/include/                     Generic OpenCL libraries used by the lab scene's setup kernels
   scripts/ocl/refs/                        OpenCL reference snippets (binding patterns)
   scripts/vex/                             Generic VEX libraries
 ```
 
-Kernels and wrangles live in node snippets inside the `.hiplc`. Only the package's include is shared across projects.
+Kernels and wrangles live in node snippets — in the lab `.hiplc`, and in the kit that Import loads into other scenes. The package's include is shared by all of them.
 
 ## Houdini package
 
-`hou/package/` is added to `HOUDINI_PATH`, so kernels in any project can `#include <biogrowth/biogrowth.cl>`.
+`hou/package/` is added to `HOUDINI_PATH`, so kernels in any project can `#include <biogrowth/biogrowth.cl>`, and SOP networks get the Tab entries *BioGrowth → Import BioGrowth Kit / Publish BioGrowth Kit*.
 
-**What it changes.** Nothing in the Houdini install. One small JSON file in your user preferences sets one environment variable (`BIOGROWTH`) and appends one folder to `HOUDINI_PATH`. The folder only holds `ocl/include/biogrowth/` — no startup scripts, no shelf tools, nothing executed at launch. Scenes that don't include it never read it.
+**What it changes.** Nothing in the Houdini install. One small JSON file in your user preferences sets one environment variable (`BIOGROWTH`) and appends one folder to `HOUDINI_PATH`. The folder holds the OpenCL include, the kit file, and the two Tab menu tools with their Python module — no shelf tab, no startup scripts, nothing executed at launch: the tools' code runs only when you pick them. Scenes that don't use BioGrowth never read it.
 
 ### Install
 
@@ -94,7 +98,7 @@ mkdir -p "$APPDATA/SideFX/houdini22.0/packages" && cp hou/package/biogrowth.json
 HOUDINI_PACKAGE_DIR="<repo>/hou/package" "<Houdini install>/bin/houdini"
 ```
 
-**Uninstall** — delete `biogrowth.json` from the packages folder and restart Houdini. Scenes using BioGrowth then fail to compile their kernels (include not found); nothing else is affected.
+**Uninstall** — delete `biogrowth.json` from the packages folder and restart Houdini. The Tab entries disappear, and scenes using BioGrowth fail to compile their kernels (include not found); nothing else is affected.
 
 ### Troubleshooting
 
@@ -105,7 +109,7 @@ HOUDINI_PACKAGE_DIR="<repo>/hou/package" "<Houdini install>/bin/houdini"
 
 ## Status
 
-Every rule listed above has landed, with the output contract, canonical units and the heightfield ground. Next: using BioGrowth across projects (Import / Publish shelf tools), then a full render setup (cache, Karma, MaterialX) — see the [roadmap](doc/todo.md).
+Every rule listed above has landed, with the output contract, canonical units, the heightfield ground and the Import / Publish kit. Next: the first production use in another project, then a full render setup (cache, Karma, MaterialX) — see the [roadmap](doc/todo.md).
 
 ## Requirements
 
