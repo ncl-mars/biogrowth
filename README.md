@@ -74,6 +74,13 @@ hou/
 
 Kernels and wrangles live in node snippets — in the lab `.hiplc`, and in the kit that Import loads into other scenes. The package's include is shared by all of them.
 
+**Changing BioGrowth.** The lab scene is the master, and the kit must always match it:
+1. Edit the `bg_*` nodes in the lab, save.
+2. In `/obj/SCA`, Tab → *Publish BioGrowth Kit*.
+3. Commit the `.hiplc` and the `.cpio` together.
+
+An improvement made in a shot scene: Publish from there, then bring it into the lab (delete the lab's `bg_*` nodes, Import, re-plug its three entry nodes), save, and commit both.
+
 ## Houdini package
 
 `hou/package/` is added to `HOUDINI_PATH`, so kernels in any project can `#include <biogrowth/biogrowth.cl>`, and SOP networks get the Tab entries *BioGrowth → Import BioGrowth Kit / Publish BioGrowth Kit*.
