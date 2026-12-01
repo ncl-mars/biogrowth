@@ -25,9 +25,9 @@ Then read the **[User Guide](doc/guide.md)** — setting up seeds, attractors, f
 ## How it works
 
 ```
-bg_seeds ───────────────────► input 0 ┐
-bg_attractors ──────────────► input 1 ├─► bg_solver ─► bg_output ─► bg_surface ─► mesh
-objects (fields + terrain) ─► input 2 ┘     growth      contract    tubes + UVs
+seed points ──────────────► bg_seeds ───────┐
+attractor points/terrain ─► bg_attractors ──┼─► bg_solver ─► bg_output ─► bg_surface ─► mesh
+fields + terrain (a merge) ───────────────► ┘     growth      contract    tubes + UVs
 ```
 
 Each frame, inside the solver:

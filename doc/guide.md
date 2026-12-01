@@ -33,18 +33,18 @@ Requirements: Houdini 22 with an OpenCL device (GPU recommended — about 1 s/fr
 BioGrowth follows the layout of Houdini's SOP solvers (MPM, FLIP, Vellum): **sources → objects → solver → output → surface**.
 
 ```
-bg_seeds ─────────────────────────► input 0 ┐
-bg_attractors → switchif (frame 1) ─► input 1 ├─► bg_solver → split_attractors → bg_output → OUT_tree_nodes → bg_surface → mesh
-objects (merge of every field) ─────► input 2 ┘                    └─► attractors_rest
+seed points ──────────────► bg_seeds ───────┐
+attractor points/terrain ─► bg_attractors ──┼─► bg_solver ─► bg_output ─► bg_surface ─► mesh
+your merge of fields ──────────(3rd input)─► ┘                    └─► leftover attractors (out 2)
 ```
 
 | Node | Role |
 |---|---|
 | `bg_seeds` | turns points into seeds (where growth starts) |
 | `bg_attractors` | turns points — or a heightfield map — into attractors (where growth goes) |
-| `objects` | one Merge of every field that steers: VDBs and an optional heightfield |
+| (your Merge) | every field that steers — VDBs and an optional heightfield — into `bg_solver`'s third input |
 | `bg_solver` | the Solver SOP; all tuning happens on its panel |
-| `bg_output` | builds the public output contract (attributes for shading) and strips internals |
+| `bg_output` | separates the tree from the leftover attractors (out 2), builds the public output contract, strips internals |
 | `bg_surface` | sweeps the polylines into tubes with stable frames and UVs |
 
 When a node exposes an `OUT_*` null (`OUT_heightfield`, `OUT_tree_nodes`…), read it elsewhere through an **Object Merge** rather than a long wire.
@@ -94,13 +94,13 @@ Space Colonization grows toward a cloud of attractor points and removes each one
 
   For roots crawling on the ground, a Lift of 1–2 tip radii keeps attractors reachable without pulling tips into the air.
 
-Attractors are emitted **once, on frame 1**: the `switchif` after `bg_attractors` passes them on frame 1 and nothing after. (The solver can take new attractors every frame; streaming attractors are planned.)
+Attractors are emitted **once, on `bg_attractors`' Start Frame** (default 1) — keep it equal to the solver's start frame. Points reaching the solver on later frames are added again, so never feed it the same points every frame. (The solver can take new attractors every frame; streaming attractors are planned.)
 
 Sizing the cloud: attractors closer together than `kill_radius` are consumed together; a cloud much sparser than `perception_radius` leaves tips with nothing to see. The density between those two sets how bushy the result is.
 
 ## 6. Objects — fields that steer
 
-Everything that steers or limits growth arrives through **one Merge, `objects`, into solver input 2**. Each rule binds its field **by name**, so a field can't reach the wrong rule — and a misnamed field is **silently ignored** (the rule just does nothing). Check names first when a rule seems dead.
+Everything that steers or limits growth arrives through **one Merge — yours — into the solver's third input**. Each rule binds its field **by name**, so a field can't reach the wrong rule — and a misnamed field is **silently ignored** (the rule just does nothing). Check names first when a rule seems dead.
 
 | Field (primitive `name`) | Type | Used by | Effect | Panel folder |
 |---|---|---|---|---|

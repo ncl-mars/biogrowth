@@ -21,7 +21,7 @@ Tree nodes and attractors share one stream for the grid build and `attract`, the
        |                         |   OM heightfield2 light_dir, irradiance,                        height, flow 0–1)
        |                  [bg_attractors] ←┘        damage_field                                    |
        |                  source: points | map              \                  /                   /
-       |                  [switchif]  <-- $F>1 → empty     [Merge: objects]  ←──── OM heightfield ┘  (every field, bound by name)
+       |                  (emits once: Start Frame)        [Merge: objects]  ←──── OM heightfield ┘  (every field, bound by name)
        |                         |                                 |
        v                         v                                 v
    (input 0)                (input 1)                          (input 2)
@@ -29,13 +29,10 @@ Tree nodes and attractors share one stream for the grid build and `attract`, the
                                   |
                          [SOP Solver: bg_solver]
                                  |
-                          [split_attractors]
-                            |           |
-                   [attractors_rest]  [bg_output]   (public output contract — see "Output contract")
-                                          |
-                                   [OUT_tree_nodes]
-                                          |
-                          bg_surface (mesh chain, via tree_nodes OM):
+                          [bg_output]   out 1: tree + public output contract (see "Output contract")
+                            |        └─ out 2: leftover attractors
+                            ├─► [OUT_tree_nodes]  (lab-side output null)
+                          bg_surface (mesh chain):
                                      [AW: offset_lateral_start]  (hide Y-junction seams)
                                           |
                                      [PolyPath]  (fuse 2-vertex segments into chains)
@@ -55,7 +52,7 @@ Indexing: 0-based throughout this doc (matches Houdini's native convention — `
 
 **`bg_attractors` — two sources** (menu `attractor_source`): **Input Points** (input 1, e.g. the `scatter` of the `bounds` volume) or **Scatter From Map** — detail wrangle `scatter_from_map` reading a heightfield on input 2 (Object Merge `heightfield2` → `../OUT_heightfield`): uniform candidates over the terrain footprint, each kept with probability `map_remap(clamp(layer, 0, 1))` (ramp: threshold / falloff), placed at the ground height + `map_lift` ± `map_shell / 2`. `map_layer` is any layer (`mask` by convention, `flow` works); empty or missing → uniform. `map_count`, `map_seed`. Lengths in world units, like any source. The points leave bare: the solver initialises them (`init_attractors`).
 
-**Note on `switchif` (frame-1 attractor gate, after `bg_attractors` so both sources are gated).** Temporary bootstrap. The pipeline already supports streaming attractors via `merge_new_attractors` — each frame, Input 1 of the solver is merged in, so in principle new attractors can appear on any frame. The switchif currently clamps this to `$SF == 1` for a one-shot scatter. Relaxing the gate (or replacing Input 1 with an animated source) is how time-additive attractor animation lands. When that happens: if the upstream animated source can re-emit the same point, a dedup step belongs upstream of merge (the solver does not dedup).
+**`bg_attractors` emission (frame gate).** Inside `bg_attractors`, `emission_gate` (Switch-If, `$F > ch("../start_frame")` → empty `no_emission`) emits the attractors **once, on its Start Frame** (default 1) — keep it equal to `bg_solver`'s start frame. The solver merges input 1 every frame (`merge_new_attractors`), so attractors arriving on later frames are added again: re-emitting the same points every frame duplicates them silently (streaming attractors would need a dedup upstream). A warning in `init_attractors` for late arrivals is planned.
 
 **Heightfield layers (optional ground).** The solver binds two 2D layers by name: `height` (the ground) and `flow` — a **generic 0–1 guide layer**: erosion flow, a river mask, a painted mask, remapped to 0–1 and renamed `flow` before the `objects` merge. `mask` stays out of the solver: it drives `bg_attractors`' Scatter From Map (where to grow belongs upstream). Lab chain: `heightfield1` → `heightfield_noise1` → `erode` (frozen, writes `flow`) → `blur_flow` → `remap_flow` (0–1) → `del_unused` (keeps `height`, `flow`, `mask`) → `heightfield_xform1` (identity) → `OUT_heightfield`; `debug_flow` is a display-only side branch (flow copied to mask).
 
@@ -503,7 +500,7 @@ Per-frame tube meshing outside the solver: `offset_lateral_start → polypath �
 
 ## Output contract (public)
 
-What `bg_output` (after `split_attractors`) delivers on the tree points. This is the public API: internal attributes above may change, these names don't. Aligned on Houdini solver conventions; built for technical artists who shade it themselves.
+What `bg_output` delivers on the tree points (its first output; inside, `split_not_attractors` separates the tree from the leftover attractors, which leave on output 2). This is the public API: internal attributes above may change, these names don't. Aligned on Houdini solver conventions; built for technical artists who shade it themselves.
 
 | Attribute | Type | Meaning |
 |---|---|---|
