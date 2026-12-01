@@ -34,6 +34,7 @@ Gravity sag, wind, snow load on finished polylines — never inside the growth s
 ## `bg_surface` — non-round sections
 Branches shouldn't end up perfect tubes. Everything hangs on the stable per-point frame (`frames`: `N` tangent + `up`, parallel-transported — no flips, no twist), which Sweep reads together with vec3 `scale` (Transform Using Curve Point Attributes):
 - **Elliptical / flattened**: `scale = (sx, sy, 1)` per point. Flatten on contact from the collision hook (3); authored ovality from the contract (e.g. by `split_depth`, `dist_root`).
+- **Ground-seated sections** (roots on terrain — first, for the portfolio site): no hook needed, and contact rarely fires there anyway (ground hug holds tubes `ground_hug_offset` above the ground). `bg_surface` reads the heightfield (new input), measures the gap from tube to ground (ground distance − `pscale`), and within a band flattens the section against the ground (`up` = ground normal, `scale = (1, flatten, 1)`), optionally sinking it (half-buried relief).
 - **Flares**: radius multiplier near the root and at junctions (buttress roots, branch collars) from `dist_root` / `dist_branch` — deliberate, unlike the removed radius blur.
 - **Custom profiles**: Sweep's cross-section input with several profiles (lobed, fluted roots) picked per curve through its `variant` attribute, e.g. hashed from `branch_id`.
 - **Surface detail**: displacement after the sweep from the arc-length UVs (bark), geometry or shader side.
