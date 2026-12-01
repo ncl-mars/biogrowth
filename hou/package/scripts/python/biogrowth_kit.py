@@ -5,8 +5,9 @@ Called by the Tab menu tools in $BIOGROWTH/toolbar/biogrowth.shelf, with the too
 
   Import  - loads the kit into the current network, centred in the view, and selects it.
             Refuses if the network already holds a bg_* node (kit nodes reference each other by name).
-  Publish - saves every bg_* node of the current network to the kit file, after a confirmation
-            listing the nodes and any reference that points outside them.
+  Publish - saves every bg_* node of /obj/SCA to the kit file, after a confirmation listing the nodes
+            and any reference that points outside them. Only from the lab scene ($BIOGROWTH/../biogrowth.hiplc),
+            saved: the lab is the master, and the kit must match the committed scene.
 """
 import os
 
@@ -15,6 +16,8 @@ import toolutils
 
 PREFIX = 'bg_'
 KIT_FILE = 'networks/biogrowth_kit.cpio'
+LAB_FILE = '../biogrowth.hiplc'   # relative to $BIOGROWTH (hou/package)
+LAB_NETWORK = '/obj/SCA'
 TITLE = 'BioGrowth'
 
 
@@ -27,6 +30,23 @@ def kit_path():
     if not root:
         raise KitError('$BIOGROWTH is not set: the BioGrowth package is not loaded.')
     return os.path.join(root, KIT_FILE).replace('\\', '/')
+
+
+def _same_file(a, b):
+    return os.path.normcase(os.path.normpath(a)) == os.path.normcase(os.path.normpath(b))
+
+
+def _check_lab(net):
+    """Publish only from the saved lab scene, in its BioGrowth network."""
+    lab = os.path.normpath(os.path.join(hou.getenv('BIOGROWTH'), LAB_FILE)).replace('\\', '/')
+    if not _same_file(hou.hipFile.path(), lab):
+        raise KitError('Publish works only from the lab scene:\n%s\n\nThis scene is\n%s\n\nThe lab is the master: '
+                       'bring the change into the lab (copy / paste the nodes), then publish from there.'
+                       % (lab, hou.hipFile.path()))
+    if net.path() != LAB_NETWORK:
+        raise KitError('Publish from %s (the lab\'s BioGrowth network), not %s.' % (LAB_NETWORK, net.path()))
+    if hou.hipFile.hasUnsavedChanges():
+        raise KitError('The lab has unsaved changes. Save it first, so the kit matches the saved scene.')
 
 
 def _network(kwargs):
@@ -102,6 +122,7 @@ def publish_kit(kwargs):
     try:
         pane, net = _network(kwargs)
         path = kit_path()
+        _check_lab(net)
     except KitError as e:
         _message(str(e), hou.severityType.Error)
         return
